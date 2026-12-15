@@ -193,3 +193,72 @@
   background: var(--interactive-accent);
   color: var(--text-on-accent);
 }
+
+/* ── Training samples: full-screen writing pad ── */
+.ink-collect {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+  background: var(--background-primary);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.ink-collect-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ink-collect-stats {
+  flex: 1;
+  min-width: 90px;
+  color: var(--text-muted);
+  font-size: 14px;
+}
+.ink-collect-caption {
+  text-align: center;
+  color: var(--text-faint);
+  font-size: 13px;
+}
+.ink-collect-prompt {
+  min-height: 60px;
+  text-align: center;
+  font-size: 46px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.ink-collect-pad {
+  position: relative;
+  flex: 0 0 auto;
+  height: min(46vh, 340px);
+  border: 2px dashed var(--background-modifier-border-hover);
+  border-radius: 12px;
+  background: var(--background-secondary);
+  touch-action: none;
+}
+.ink-collect-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+}
+.ink-collect-path {
+  fill: none;
+  stroke: var(--text-normal);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ink-collect-hint {
+  text-align: center;
+  color: var(--text-faint);
+  font-size: 12px;
+}

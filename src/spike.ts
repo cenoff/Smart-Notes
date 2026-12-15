@@ -8,6 +8,8 @@
 import { Notice, type App } from "obsidian";
 import { GUARD_MODES, InputArbiter, PALM_GRACE_MS, PALM_RADIUS_PX } from "./input/arbiter";
 import { dumpStroke } from "./ink/gestures";
+import { CollectPanel } from "./collect/panel";
+import { DatasetStore } from "./collect/dataset";
 import { InkLayer } from "./ink/layer";
 import type { InkStore } from "./ink/persist";
 import { fmt, Logger } from "./log";
@@ -23,27 +25,30 @@ export class PenSpike {
   private readonly arbiter: InputArbiter;
   private readonly layer: InkLayer;
   private readonly recognizer: Recognizer;
+  private readonly collect: CollectPanel;
   private recognizing = false;
 
-  constructor(app: App, store: InkStore) {
+  constructor(app: App, store: InkStore, dataDir: string) {
     const logEl = createEl("pre", { cls: "ink-spike-log is-collapsed" });
     this.logger = new Logger(logEl);
     this.logger.setVisible(false);
     this.arbiter = new InputArbiter(this.logger, this.abort.signal);
     this.layer = new InkLayer(app, this.arbiter, this.logger, store);
     this.recognizer = new Recognizer((line) => this.logger.write(line));
+    this.collect = new CollectPanel(new DatasetStore(app.vault.adapter, `${dataDir}/words-dataset.jsonl`), this.logger);
     this.panel = this.buildPanel(logEl);
     document.body.append(this.panel);
 
     this.logger.write(
       `ready. coalesced=${typeof PointerEvent.prototype.getCoalescedEvents === "function"} ` +
         `maxTouch=${navigator.maxTouchPoints} dpr=${window.devicePixelRatio} ` +
-        `palmRadius=${PALM_RADIUS_PX}px palmGrace=${PALM_GRACE_MS}ms build=0.0.16`,
+        `palmRadius=${PALM_RADIUS_PX}px palmGrace=${PALM_GRACE_MS}ms build=0.0.17`,
     );
   }
 
   destroy(): void {
     this.abort.abort();
+    this.collect.destroy();
     this.layer.destroy();
     this.arbiter.destroy();
     void this.recognizer.release();
@@ -55,6 +60,7 @@ export class PenSpike {
     const panel = createDiv({ cls: "ink-spike-panel" });
     const bar = panel.createDiv({ cls: "ink-spike-bar" });
 
+    bar.createEl("button", { text: "Сбор слов", cls: "mod-cta" }).onclick = () => void this.collect.open();
     bar.createEl("button", { text: "+ Ink block" }).onclick = () => this.layer.add();
     bar.createEl("button", { text: "Delete block" }).onclick = () => this.layer.deleteSelected();
 

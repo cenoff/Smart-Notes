@@ -307,7 +307,7 @@ export class InputArbiter {
       }
       const radius = Math.max(t.radiusX, t.radiusY);
       const palm = this.palmReason(now, radius);
-      const onPanel = !!asElement(t.target)?.closest(".ink-spike-panel");
+      const onPanel = !!asElement(t.target)?.closest(".ink-spike-panel, .ink-collect-bar");
       // Calibration data: every finger touch, with what it would have been judged.
       this.log.write(
         `finger touchstart r=${fmt(radius)}(${t.radiusX.toFixed(0)}x${t.radiusY.toFixed(0)}) ` +

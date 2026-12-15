@@ -36,7 +36,7 @@ export default class SmartInkPlugin extends Plugin {
       this.spike.destroy();
       this.spike = null;
     } else {
-      this.spike = new PenSpike(this.app, this.store);
+      this.spike = new PenSpike(this.app, this.store, this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`);
     }
   }
 }
