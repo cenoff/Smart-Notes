@@ -115,3 +115,10 @@ $RECYCLE.BIN/
 *.bak
 *.orig
 *.rej
+
+# Fine-tuning: personal handwriting data, base models, outputs and the virtualenv never go to git
+training/data/
+training/models/
+training/out/
+training/.venv/
+training/__pycache__/
