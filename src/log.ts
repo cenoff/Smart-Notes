@@ -5,6 +5,7 @@ const TRIM_LINES = 1000;
 export class Logger {
   private readonly lines: string[] = [];
   private raf = 0;
+  private visible = true;
 
   constructor(
     private readonly el: HTMLElement,
@@ -30,8 +31,15 @@ export class Logger {
     cancelAnimationFrame(this.raf);
   }
 
+  /** Hidden logs still record everything; they just skip drawing. */
+  setVisible(visible: boolean): void {
+    this.visible = visible;
+    if (visible) this.render();
+  }
+
   private render(): void {
     this.raf = 0;
+    if (!this.visible) return;
     this.el.setText(this.lines.slice(-this.tail).join("\n"));
     this.el.scrollTop = this.el.scrollHeight;
   }

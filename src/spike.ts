@@ -25,8 +25,9 @@ export class PenSpike {
   private recognizing = false;
 
   constructor(app: App) {
-    const logEl = createEl("pre", { cls: "ink-spike-log" });
+    const logEl = createEl("pre", { cls: "ink-spike-log is-collapsed" });
     this.logger = new Logger(logEl);
+    this.logger.setVisible(false);
     this.arbiter = new InputArbiter(this.logger, this.abort.signal);
     this.layer = new InkLayer(app, this.arbiter, this.logger);
     this.recognizer = new Recognizer((line) => this.logger.write(line));
@@ -36,7 +37,7 @@ export class PenSpike {
     this.logger.write(
       `ready. coalesced=${typeof PointerEvent.prototype.getCoalescedEvents === "function"} ` +
         `maxTouch=${navigator.maxTouchPoints} dpr=${window.devicePixelRatio} ` +
-        `palmRadius=${PALM_RADIUS_PX}px palmGrace=${PALM_GRACE_MS}ms build=0.0.12`,
+        `palmRadius=${PALM_RADIUS_PX}px palmGrace=${PALM_GRACE_MS}ms build=0.0.13`,
     );
   }
 
@@ -72,6 +73,13 @@ export class PenSpike {
       this.logger.write(`scribble guard = ${next}`);
     };
 
+    const logBtn = bar.createEl("button", { text: "Log: off" });
+    logBtn.onclick = () => {
+      const show = logEl.hasClass("is-collapsed");
+      logEl.toggleClass("is-collapsed", !show);
+      this.logger.setVisible(show);
+      logBtn.setText(show ? "Log: on" : "Log: off");
+    };
     bar.createEl("button", { text: "Clear log" }).onclick = () => this.logger.clear();
     bar.createEl("button", { text: "Copy log" }).onclick = () => {
       void navigator.clipboard.writeText(this.logger.dump());
@@ -88,31 +96,35 @@ export class PenSpike {
     const copyBtn = recogBar.createEl("button", { text: "Списывание" });
     const recogBtn = recogBar.createEl("button", { text: "Recognize" });
 
-    // Copy-by-hand prompt: shows one line at a time and fills in the expected text for the whole set.
-    const promptRow = panel.createDiv({ cls: "ink-spike-bar ink-recog-prompt" });
-    promptRow.hide();
-    const prevBtn = promptRow.createEl("button", { text: "◀" });
-    const promptText = promptRow.createSpan({ cls: "ink-recog-prompt-text" });
-    const nextBtn = promptRow.createEl("button", { text: "▶" });
+    // Copy-by-hand prompt: the whole text as a scrolling list, the current line highlighted.
+    const prompt = panel.createDiv({ cls: "ink-recog-prompt" });
+    prompt.hide();
+    const promptButtons = prompt.createDiv({ cls: "ink-recog-prompt-buttons" });
+    const prevBtn = promptButtons.createEl("button", { text: "▲" });
+    const nextBtn = promptButtons.createEl("button", { text: "▼" });
+    const closeBtn = promptButtons.createEl("button", { text: "✕" });
+    const promptList = prompt.createDiv({ cls: "ink-recog-prompt-list" });
+    const promptLines = BENCHMARK_LINES.map((l, i) => {
+      const row = promptList.createDiv({ cls: "ink-recog-prompt-line", text: `${i + 1}. ${l.text}` });
+      row.onclick = () => select_(i);
+      return row;
+    });
     let promptIndex = 0;
-    const showPrompt = (): void => {
-      promptText.setText(`${promptIndex + 1}/${BENCHMARK_LINES.length}  ${BENCHMARK_LINES[promptIndex]!.text}`);
+    const select_ = (i: number): void => {
+      promptIndex = (i + BENCHMARK_LINES.length) % BENCHMARK_LINES.length;
+      promptLines.forEach((row, k) => row.toggleClass("is-current", k === promptIndex));
+      promptLines[promptIndex]!.scrollIntoView({ block: "nearest" });
     };
-    prevBtn.onclick = () => {
-      promptIndex = (promptIndex + BENCHMARK_LINES.length - 1) % BENCHMARK_LINES.length;
-      showPrompt();
-    };
-    nextBtn.onclick = () => {
-      promptIndex = (promptIndex + 1) % BENCHMARK_LINES.length;
-      showPrompt();
-    };
+    prevBtn.onclick = () => select_(promptIndex - 1);
+    nextBtn.onclick = () => select_(promptIndex + 1);
+    closeBtn.onclick = () => prompt.hide();
     copyBtn.onclick = () => {
-      promptIndex = 0;
       expected.value = BENCHMARK_LINES.map((l) => l.text).join(" / ");
-      promptRow.show();
-      showPrompt();
+      prompt.show();
+      select_(0);
       this.logger.write(`BENCHMARK: ${BENCHMARK_LINES.length} lines to copy; expected text filled in`);
     };
+
     recogBtn.onclick = () => {
       if (this.recognizing) return;
       this.recognizing = true;

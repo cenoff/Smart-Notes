@@ -10,16 +10,26 @@
   border-top: 1px solid var(--background-modifier-border);
 }
 
+/* One scrolling row, so the panel stays a thin strip over the note. */
 .ink-spike-bar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 6px;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.ink-spike-bar > * {
+  flex: none;
+}
+
+.ink-spike-log.is-collapsed {
+  display: none;
 }
 
 .ink-spike-log {
   margin: 0;
-  max-height: 30vh;
+  max-height: 22vh;
   overflow: auto;
   font-size: 10px;
   line-height: 1.3;
@@ -117,9 +127,12 @@
 
 /* Recognition spike */
 .ink-recog-results {
-  max-height: 28vh;
+  max-height: 16vh;
   overflow-y: auto;
-  padding: 4px 8px;
+  padding: 2px 8px;
+}
+.ink-recog-results:empty {
+  display: none;
 }
 .ink-recog-previews {
   display: flex;
@@ -148,16 +161,35 @@
 }
 
 .ink-recog-expected {
-  flex: 1 1 160px;
-  min-width: 120px;
+  flex: 0 0 220px;
 }
 
+/* Copy-by-hand text: all lines in a short scrolling list, the current one highlighted. */
 .ink-recog-prompt {
-  align-items: center;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px;
+  margin-bottom: 4px;
 }
-.ink-recog-prompt-text {
-  flex: 1 1 auto;
-  font-size: 18px;
-  user-select: text;
-  -webkit-user-select: text;
+.ink-recog-prompt-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ink-recog-prompt-list {
+  max-height: 150px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.ink-recog-prompt-line {
+  padding: 3px 8px;
+  font-size: 17px;
+  line-height: 1.3;
+  border-radius: 4px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.ink-recog-prompt-line.is-current {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
 }
