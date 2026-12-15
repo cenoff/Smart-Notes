@@ -9,9 +9,9 @@ import { Notice, type App } from "obsidian";
 import { GUARD_MODES, InputArbiter, PALM_GRACE_MS, PALM_RADIUS_PX } from "./input/arbiter";
 import { dumpStroke } from "./ink/gestures";
 import { InkLayer } from "./ink/layer";
-import { Logger } from "./log";
+import { fmt, Logger } from "./log";
 import { BENCHMARK_LINES } from "./recog/benchmark";
-import { cer, groupLines } from "./recog/ctc";
+import { bestPrefix, cer, groupLines } from "./recog/ctc";
 import { MODELS, Recognizer } from "./recog/engine";
 import { PEN_VARIANTS, renderLine } from "./recog/render";
 
@@ -153,21 +153,17 @@ export class PenSpike {
     results.empty();
     const groups = groupLines(target.strokes);
     const lineStrokes = groups.map((l) => l.strokes.map((i) => target.strokes[i]!));
-    const variants = lineStrokes.map((strokes) => PEN_VARIANTS.map((px) => renderLine(strokes, px)));
-    const allExpected = expectedRaw
+    const variants = lineStrokes.map((strokes, i) =>
+      PEN_VARIANTS.map((px) => renderLine(strokes, px, groups[i]!.slope)),
+    );
+    const expected = expectedRaw
       .split("/")
       .map((t) => t.trim())
       .filter((t) => t.length);
-    // Copying usually stops part-way down the list: compare with as many lines as were written.
-    const expected = allExpected.slice(0, lineStrokes.length);
-    const haveTruth = expected.length > 0 && expected.length === lineStrokes.length;
     this.logger.write(
-      `RECOG ${target.label}: ${target.strokes.length} strokes -> ${lineStrokes.length} line(s)` +
-        (allExpected.length
-        ? haveTruth
-          ? ` (compared with the first ${expected.length} of ${allExpected.length} expected lines)`
-          : ` (only ${allExpected.length} expected lines for ${lineStrokes.length} written, ignored)`
-        : ""),
+      `RECOG ${target.label}: ${target.strokes.length} strokes -> ${lineStrokes.length} line(s), page tilt ${fmt(
+        (groups[0]?.slope ?? 0) * 100,
+      )}%` + (expected.length ? `, expected text has ${expected.length} lines` : ""),
     );
     // The raw ink, so a line can be replayed offline against any model or rendering setting.
     lineStrokes.forEach((strokes, i) =>
@@ -194,8 +190,7 @@ export class PenSpike {
           for (const [k, image] of v.entries()) {
             const r = await this.recognizer.recognize(image);
             const px = PEN_VARIANTS[k]!;
-            const err = haveTruth ? ` cer=${cer(expected[i]!, r.text, true).toFixed(2)}` : "";
-            all.push(`pen${px}: ${JSON.stringify(r.text)} conf=${r.confidence.toFixed(3)}${err}`);
+            all.push(`pen${px}: ${JSON.stringify(r.text)} conf=${r.confidence.toFixed(3)}`);
             joined[k]!.push(r.text);
             if (!best || r.confidence > best.confidence) best = { text: r.text, confidence: r.confidence, px, ms: r.ms };
           }
@@ -206,13 +201,22 @@ export class PenSpike {
           );
         }
         if (expected.length) {
+          // Copying usually stops part-way down the list, and a line can be split or merged wrongly, so the
+          // text read is compared with the first n expected lines for every n and the closest n is kept.
           // Whole-text error rate does not depend on lines being split the same way as the expected text.
-          const truth = expected.join(" ");
+          const best = bestPrefix(expected, bestTexts.join(" "));
+          const truth = expected.slice(0, best.n).join(" ");
           const perPen = PEN_VARIANTS.map((px, k) => `pen${px}=${cer(truth, joined[k]!.join(" "), true).toFixed(3)}`);
           this.logger.write(
-            `TOTAL ${spec.id} cer(best-conf)=${cer(truth, bestTexts.join(" "), true).toFixed(3)} ${perPen.join(" ")} ` +
-              `[${lineStrokes.length} lines read, ${expected.length} expected]`,
+            `TOTAL ${spec.id} cer(best-conf)=${best.cer.toFixed(3)} ${perPen.join(" ")} ` +
+              `[${lineStrokes.length} lines read, matches the first ${best.n} of ${expected.length} expected]`,
           );
+          if (best.n === lineStrokes.length) {
+            const per = bestTexts.map((t, i) => cer(expected[i]!, t, true).toFixed(2));
+            this.logger.write(`PERLINE ${spec.id} cer: ${per.join(" ")}`);
+          } else {
+            this.logger.write(`PERLINE ${spec.id} skipped: ${lineStrokes.length} lines read but ${best.n} expected lines match best`);
+          }
         }
       } catch (err) {
         this.logger.write(`RECOG ${spec.id} FAILED: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);

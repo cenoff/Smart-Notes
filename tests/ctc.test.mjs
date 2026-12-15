@@ -93,6 +93,23 @@ test("baselineSlope recovers the drift of a tilted line and is zero for a level 
   assert.equal(c.baselineSlope([]), 0);
 });
 
+test("groupLines reports the page tilt and attaches a late full stop to its own line", () => {
+  const strokes = [...slanted(40, 0.1), ...slanted(100, 0.1)];
+  const dotX = 50 + 8 * 70;
+  strokes.push(S(dotX, dotX + 4, 40 + 0.1 * dotX + 26, 40 + 0.1 * dotX + 30)); // the full stop of line 1
+  const lines = c.groupLines(strokes);
+  assert.equal(lines.length, 2);
+  assert.ok(Math.abs(lines[0].slope - 0.1) <= 0.02);
+  assert.equal(lines[0].strokes.length, 9);
+});
+
+test("bestPrefix finds how many leading expected lines were written", () => {
+  const exp = ["Привет мир", "Завтра в десять", "Борис и Вера", "Шесть щенков"];
+  const r = c.bestPrefix(exp, "Привет мир Завтра в десять Борис и вера");
+  assert.equal(r.n, 3);
+  assert.ok(r.cer < 0.05);
+});
+
 test("groupLines on nothing is empty", () => {
   assert.deepEqual(c.groupLines([]), []);
 });

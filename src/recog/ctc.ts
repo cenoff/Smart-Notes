@@ -147,6 +147,8 @@ interface StrokeBox {
 export interface TextLine {
   /** Indices into the input stroke list, left to right. */
   strokes: number[];
+  /** Tilt of the writing on the whole page (dy/dx); lines are levelled by about this much. */
+  slope: number;
   minY: number;
   maxY: number;
 }
@@ -244,8 +246,19 @@ export function groupLines(strokes: readonly (readonly number[])[]): TextLine[] 
   return groups
     .sort((a, b) => a.meanCy - b.meanCy)
     .map((g) => ({
+      slope,
       strokes: g.boxes.sort((a, b) => (a.minX + a.maxX) / 2 - (b.minX + b.maxX) / 2).map((b) => b.index),
       minY: Math.min(...g.boxes.map((b) => b.minY)),
       maxY: Math.max(...g.boxes.map((b) => b.maxY)),
     }));
+}
+
+/** How many leading expected lines the text read matches best, and the error rate against them. */
+export function bestPrefix(expected: readonly string[], read: string): { n: number; cer: number } {
+  let best = { n: 1, cer: Infinity };
+  for (let n = 1; n <= expected.length; n++) {
+    const e = cer(expected.slice(0, n).join(" "), read, true);
+    if (e < best.cer) best = { n, cer: e };
+  }
+  return best;
 }

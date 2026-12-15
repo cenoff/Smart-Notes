@@ -7,6 +7,9 @@ const PEN_PX = 3.4;
 export const PEN_VARIANTS: readonly number[] = [1.6, 2.4, 3.2];
 /** Share of the line's height kept as white margin above, below and beside the ink. */
 const MARGIN = 0.05;
+/** How far one line's tilt may stray from the page's. */
+const SLOPE_SPREAD = 0.03;
+const MIN_STROKES_FOR_TILT = 8;
 
 export interface LineImage {
   gray: Float32Array;
@@ -16,8 +19,16 @@ export interface LineImage {
 }
 
 /** Rotate the line about its centre so its baseline runs level; the model reads upright text. */
-function levelled(strokes: readonly (readonly number[])[]): readonly (readonly number[])[] {
-  const slope = baselineSlope(strokes);
+function levelled(strokes: readonly (readonly number[])[], pageSlope?: number): readonly (readonly number[])[] {
+  // A line's own tilt is only trustworthy when there is enough writing to see it: a single word swings
+  // widely. Within a page it may differ from the page's tilt only a little; alone, a short line stays as is.
+  const own = baselineSlope(strokes);
+  const slope =
+    pageSlope === undefined
+      ? strokes.length >= MIN_STROKES_FOR_TILT
+        ? own
+        : 0
+      : Math.max(pageSlope - SLOPE_SPREAD, Math.min(pageSlope + SLOPE_SPREAD, own));
   if (slope === 0) return strokes;
   let sx = 0;
   let sy = 0;
@@ -47,8 +58,12 @@ function levelled(strokes: readonly (readonly number[])[]): readonly (readonly n
 }
 
 /** Draw one line of handwriting black-on-white at the recogniser's input height. */
-export function renderLine(rawStrokes: readonly (readonly number[])[], penPx = PEN_PX): LineImage {
-  const strokes = levelled(rawStrokes);
+export function renderLine(
+  rawStrokes: readonly (readonly number[])[],
+  penPx = PEN_PX,
+  pageSlope?: number,
+): LineImage {
+  const strokes = levelled(rawStrokes, pageSlope);
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
