@@ -1,7 +1,7 @@
 {
   "id": "smart-ink",
   "name": "Smart Ink",
-  "version": "0.0.13",
+  "version": "0.0.14",
   "minAppVersion": "1.5.0",
   "description": "Apple Pencil handwriting and sketches inside Obsidian notes.",
   "author": "Oliver",
