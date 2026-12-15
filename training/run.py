@@ -178,6 +178,8 @@ def main():
         torch.nn.utils.clip_grad_norm_(net.parameters(), 5.0)
         opt.step()
         run_loss.append(float(loss.detach()))
+        if dev == "mps" and (step + 1) % 10 == 0:
+            torch.mps.empty_cache()  # hand cached GPU buffers back, or Activity Monitor shows 10+ GB
         if (step + 1) % 25 == 0:
             el = time.time() - t_start
             log(f"step {step + 1}/{args.steps} loss {np.mean(run_loss[-25:]):.3f} lr {opt.param_groups[1]['lr']:.2e} "

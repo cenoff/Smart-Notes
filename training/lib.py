@@ -114,6 +114,7 @@ def deskew(strokes):
 def batch_inputs(items):
     """items: list of [3, 48, tw] arrays -> one zero-padded batch."""
     tw = max(i.shape[2] for i in items)
+    tw = -(-tw // 128) * 128  # few distinct widths: the GPU allocator fragments badly with many shapes
     out = np.zeros((len(items), 3, H, tw), dtype=np.float32)
     for k, i in enumerate(items):
         out[k, :, :, : i.shape[2]] = i
