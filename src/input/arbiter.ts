@@ -9,17 +9,23 @@ export const PALM_RADIUS_PX = 48;
 export const PALM_GRACE_MS = 400;
 /** A pen that has been silent this long while "down" lost its pointerup; reset it. */
 const PEN_STALE_MS = 1200;
-/** How long the editor stays locked after the pen lifts in "lock-edit" mode. */
-const UNLOCK_DELAY_MS = 5000;
+/** How long editors stay frozen after the pen lifts in "freeze" mode (Scribble lands 0.5-4.5 s later). */
+const FREEZE_HOLD_MS = 8000;
 
 const TAP_MAX_TRAVEL_PX = 10;
 const TAP_MAX_MS = 350;
-const KEYBOARD_WINDOW_MS = 250;
 /** Scribble converts ink to text 1-4.5 s after the pen lifts (measured). */
 const SCRIBBLE_WINDOW_MS = 7000;
 
-export type GuardMode = "off" | "touch" | "touch+input" | "lock-edit";
-export const GUARD_MODES: readonly GuardMode[] = ["off", "touch", "touch+input", "lock-edit"];
+/**
+ * off:          nothing.
+ * touch:        cancel the stylus touchstart over the note.
+ * cancel-input: touch + cancel every beforeinput shortly after the pen lifts.
+ * freeze:       cancel-input + blur the editor and make every contenteditable read-only
+ *               until a finger taps or the pen has been idle for FREEZE_HOLD_MS.
+ */
+export type GuardMode = "off" | "touch" | "cancel-input" | "freeze";
+export const GUARD_MODES: readonly GuardMode[] = ["off", "touch", "cancel-input", "freeze"];
 
 /** WebKit-only extras on Touch. */
 type WebKitTouch = Touch & { touchType?: string; altitudeAngle?: number; azimuthAngle?: number };
@@ -82,11 +88,9 @@ export class InputArbiter {
   private stroke: PenStroke | null = null;
   private lastPenUp = -Infinity;
   private lastPenEvent = -Infinity;
-  private lockedEl: HTMLElement | null = null;
-  private lockedValue: string | null = null;
-  private unlockTimer = 0;
+  private readonly frozen = new Map<HTMLElement, string | null>();
+  private thawTimer = 0;
   private lastKeydown = -Infinity;
-  private lastKeyHadCode = false;
   private latestForce = NaN;
   private forceScale = 1;
 
@@ -119,7 +123,7 @@ export class InputArbiter {
   }
 
   destroy(): void {
-    this.unlock();
+    this.thaw("destroy");
   }
 
   onPenDown(fn: () => void): () => void {
@@ -159,25 +163,29 @@ export class InputArbiter {
     return null;
   }
 
-  // ---------- editor lock (Scribble experiment) ----------
+  // ---------- freeze (Scribble experiment) ----------
 
-  private lock(el: HTMLElement): void {
-    window.clearTimeout(this.unlockTimer);
-    if (this.lockedEl === el) return;
-    this.unlock();
-    this.lockedEl = el;
-    this.lockedValue = el.getAttribute("contenteditable");
-    el.setAttribute("contenteditable", "false");
-    this.log.write("editor LOCKED (contenteditable=false)");
+  /** Blur whatever is focused and make every contenteditable read-only, so Scribble has no target. */
+  private freeze(): void {
+    window.clearTimeout(this.thawTimer);
+    const active = document.activeElement;
+    let locked = 0;
+    for (const el of document.querySelectorAll<HTMLElement>('[contenteditable]:not([contenteditable="false"])')) {
+      if (this.frozen.has(el)) continue;
+      this.frozen.set(el, el.getAttribute("contenteditable"));
+      el.setAttribute("contenteditable", "false");
+      locked++;
+    }
+    if (active instanceof HTMLElement && active !== document.body) active.blur();
+    if (locked) this.log.write(`FREEZE locked=${locked} blurred=${describe(active)}`);
   }
 
-  private unlock(): void {
-    window.clearTimeout(this.unlockTimer);
-    const el = this.lockedEl;
-    if (!el) return;
-    el.setAttribute("contenteditable", this.lockedValue ?? "true");
-    this.lockedEl = null;
-    this.log.write("editor unlocked");
+  private thaw(why: string): void {
+    window.clearTimeout(this.thawTimer);
+    if (!this.frozen.size) return;
+    for (const [el, value] of this.frozen) el.setAttribute("contenteditable", value ?? "true");
+    this.log.write(`thaw ${this.frozen.size} editable(s) (${why})`);
+    this.frozen.clear();
   }
 
   private onPointerDown(e: PointerEvent): void {
@@ -187,15 +195,15 @@ export class InputArbiter {
       this.penId = e.pointerId;
       this.lastPenEvent = now;
       this.latestForce = NaN;
-      const content = asElement(e.target)?.closest<HTMLElement>(".cm-content");
-      if (this.guard === "lock-edit" && content) this.lock(content);
+      window.clearTimeout(this.thawTimer);
+      if (this.guard === "freeze") this.freeze();
       this.stroke = {
         t0: now,
         moves: 0,
         coalesced: 0,
         touchMoves: 0,
         touchstartCancelled: false,
-        target: describe(e.target),
+        target: `${describe(e.target)} active=${describe(document.activeElement)}`,
         pressure: newRange(),
         force: newRange(),
         altitude: newRange(),
@@ -254,7 +262,7 @@ export class InputArbiter {
       this.penId = null;
       this.stroke = null;
       this.lastPenUp = now;
-      if (this.lockedEl) this.unlockTimer = window.setTimeout(() => this.unlock(), UNLOCK_DELAY_MS);
+      if (this.frozen.size) this.thawTimer = window.setTimeout(() => this.thaw("pen idle"), FREEZE_HOLD_MS);
       return;
     }
 
@@ -268,7 +276,10 @@ export class InputArbiter {
       `${e.pointerType} ${kind} ${fmt(now - f.t0, 0)}ms travel=${fmt(f.travel)} r=${fmt(f.radius)} ` +
         `size=${f.size} concurrent=${f.concurrent} ${palm ? `PALM(${f.palm})` : tap ? "TAP" : "finger"}`,
     );
-    if (tap) for (const handler of this.tapHandlers) handler(e);
+    if (tap) {
+      this.thaw("finger tap");
+      for (const handler of this.tapHandlers) handler(e);
+    }
   }
 
   // ---------- touch events (stylus extras, palm blocking, Scribble guard) ----------
@@ -277,7 +288,8 @@ export class InputArbiter {
     const now = performance.now();
     for (const t of Array.from(e.changedTouches) as WebKitTouch[]) {
       if (t.touchType === "stylus") {
-        const cancel = this.guard !== "off" || inInk(t.target);
+        const overNote = !!asElement(t.target)?.closest(".cm-editor, .markdown-preview-view");
+        const cancel = inInk(t.target) || (this.guard !== "off" && overNote);
         if (cancel && e.cancelable) e.preventDefault();
         if (this.stroke) this.stroke.touchstartCancelled = cancel && e.cancelable;
         continue;
@@ -321,27 +333,28 @@ export class InputArbiter {
     const now = performance.now();
     const sincePen = this.penDown ? 0 : now - this.lastPenUp;
     const sinceKey = now - this.lastKeydown;
-    // Scribble fires its own synthetic keydown just before beforeinput, so recency alone
-    // can't tell it from a keyboard. A real key has a non-empty `code`; Scribble's (to be confirmed) doesn't.
-    const fromKeyboard = sinceKey < KEYBOARD_WINDOW_MS && this.lastKeyHadCode;
-    const scribbleLike = sincePen < SCRIBBLE_WINDOW_MS && !fromKeyboard;
-    const filtering = this.guard === "touch+input" || this.guard === "lock-edit";
-    const cancel = filtering && scribbleLike && e.cancelable;
+    // Aggressive on purpose: keyboard heuristics proved unreliable (Scribble emits odd keydowns),
+    // and nobody types on the iPad's own keyboard seconds after a Pencil stroke in this spike.
+    const filtering = this.guard === "cancel-input" || this.guard === "freeze";
+    const cancel = filtering && sincePen < SCRIBBLE_WINDOW_MS && e.cancelable;
     if (cancel) e.preventDefault();
     this.log.write(
       `beforeinput ${e.inputType || '""'} data=${JSON.stringify(e.data)} cancelable=${e.cancelable} ` +
-        `sincePenUp=${fmt(sincePen, 0)}ms sinceKey=${fmt(sinceKey, 0)}ms${cancel ? " -> CANCELLED" : ""}`,
+        `sincePenUp=${fmt(sincePen, 0)}ms sinceKey=${fmt(sinceKey, 0)}ms on=${describe(e.target)} ` +
+        `active=${describe(document.activeElement)}${cancel ? " -> CANCELLED" : ""}`,
     );
   }
 
   private onKeydown(e: KeyboardEvent): void {
     const now = performance.now();
     this.lastKeydown = now;
-    this.lastKeyHadCode = e.code !== "";
     const sincePen = this.penDown ? 0 : now - this.lastPenUp;
-    // Only noteworthy near the pen: shows what Scribble's synthetic keys look like.
     if (sincePen < SCRIBBLE_WINDOW_MS) {
-      this.log.write(`keydown code=${e.code || '""'} keyLen=${e.key.length} trusted=${e.isTrusted} sincePenUp=${fmt(sincePen, 0)}ms`);
+      // Fields may be missing: some keydowns near Scribble input are not real KeyboardEvents.
+      this.log.write(
+        `keydown ${e.constructor?.name} code=${JSON.stringify(e.code)} key=${e.key === undefined ? "undef" : `len${e.key.length}`} ` +
+          `trusted=${e.isTrusted} sincePenUp=${fmt(sincePen, 0)}ms`,
+      );
     }
   }
 
