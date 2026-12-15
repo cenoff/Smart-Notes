@@ -1,6 +1,6 @@
 """Rendering, line synthesis, decoding and error rates for fine-tuning the handwriting recogniser.
 The renderer is a port of src/recog/render.ts so training images look like the ones the plugin feeds the model."""
-import json, math, random
+import hashlib, json, math, random
 import numpy as np
 import yaml
 from PIL import Image, ImageDraw
@@ -141,17 +141,56 @@ def load_words(path, alphabet):
     return samples, skipped
 
 
-def split_texts(samples, frac, seed):
-    """Hold out whole texts (not single samples), so validation words were never seen in training."""
-    texts = sorted({s["text"] for s in samples})
-    rng = random.Random(seed)
-    rng.shuffle(texts)
-    n = max(1, round(len(texts) * frac))
-    held = set(texts[:n])
-    return [s for s in samples if s["text"] not in held], [s for s in samples if s["text"] in held]
+def is_held(text, frac):
+    """Stable by text (not by position), so the held-out words stay the same when more samples are added."""
+    return int(hashlib.md5(text.encode("utf8")).hexdigest(), 16) % 1000 < frac * 1000
 
 
-def compose_line(rng, pool, max_words=7, max_units=1500.0):
+def split_samples(samples, frac):
+    """-> (train, unseen, familiar).
+    unseen:   whole texts held out, never trained on  -> "незнакомый текст"
+    familiar: for texts written more than once, the latest sample is held out while the earlier ones train
+              -> "знакомый текст" (known words, but a handwriting sample the model has not seen)"""
+    unseen = [s for s in samples if is_held(s["text"], frac)]
+    by = {}
+    for s in samples:
+        if not is_held(s["text"], frac):
+            by.setdefault(s["text"], []).append(s)
+    train, familiar = [], []
+    for group in by.values():
+        if len(group) >= 2:
+            familiar.append(group[-1])
+            train += group[:-1]
+        else:
+            train += group
+    return train, unseen, familiar
+
+
+def augment_word(rng, strokes, href):
+    """Stroke-level distortions of one written word: smooth warp, per-stroke jitter, x-stretch, fewer points."""
+    a1, a2 = rng.uniform(0, 0.05) * href, rng.uniform(0, 0.05) * href
+    l1, l2 = rng.uniform(1.0, 2.5) * href, rng.uniform(1.0, 2.5) * href
+    p1, p2 = rng.uniform(0, 2 * math.pi), rng.uniform(0, 2 * math.pi)
+    xs = rng.uniform(0.85, 1.2)
+    drop = rng.uniform(0, 0.3)
+    out = []
+    for st in strokes:
+        ox, oy = rng.gauss(0, 0.03 * href), rng.gauss(0, 0.03 * href)
+        sc, rot = rng.uniform(0.95, 1.05), rng.gauss(0, 0.03)
+        c, s = math.cos(rot), math.sin(rot)
+        pts = []
+        for x, y in st:
+            x2, y2 = (x * c - y * s) * sc + ox, (x * s + y * c) * sc + oy
+            x2 += a1 * math.sin(2 * math.pi * y2 / l1 + p1)
+            y2 += a2 * math.sin(2 * math.pi * x2 / l2 + p2)
+            pts.append((x2 * xs, y2))
+        if len(pts) > 6 and drop > 0:
+            pts = [pts[0]] + [p for p in pts[1:-1] if rng.random() > drop] + [pts[-1]]
+        out.append(pts)
+    return out
+
+
+def compose_line(rng, pool, max_words=7, max_units=1500.0, augment=False):
     """Glue 2-7 written words into one line: random gaps (some words run together), sizes, slant, tilt."""
     href = float(np.median([s["h"] for s in pool]))
     n = rng.randint(2, max_words)
@@ -162,8 +201,9 @@ def compose_line(rng, pool, max_words=7, max_units=1500.0):
         sc = rng.uniform(0.85, 1.15)
         k = shear_line + rng.gauss(0, 0.04)
         dy = rng.gauss(0, 0.08 * href)
-        minx = min(p[0] for st in s["strokes"] for p in st)
-        pts = [[((x - minx) * sc + k * y * sc + cursor, y * sc + dy) for x, y in st] for st in s["strokes"]]
+        src = augment_word(rng, s["strokes"], href) if augment else s["strokes"]
+        minx = min(p[0] for st in src for p in st)
+        pts = [[((x - minx) * sc + k * y * sc + cursor, y * sc + dy) for x, y in st] for st in src]
         right = max(p[0] for st in pts for p in st)
         if strokes and right > max_units:
             break
@@ -173,7 +213,7 @@ def compose_line(rng, pool, max_words=7, max_units=1500.0):
         gap = rng.uniform(-0.15, 0.05) if r < 0.25 else rng.uniform(0.05, 0.35) if r < 0.8 else rng.uniform(0.35, 0.7)
         cursor = right + gap * href
     if len(texts) < 2:
-        return compose_line(rng, pool, max_words, max_units)
+        return compose_line(rng, pool, max_words, max_units, augment)
     a = rng.gauss(0, 0.02)
     ca, sa = math.cos(a), math.sin(a)
     strokes = [[(x * ca - y * sa, x * sa + y * ca) for x, y in st] for st in strokes]
@@ -198,15 +238,15 @@ import torch
 
 
 class Lines(torch.utils.data.Dataset):
-    def __init__(self, pool, n, seed, alphabet, fixed_pen=None):
-        self.pool, self.n, self.seed, self.alphabet, self.fixed_pen = pool, n, seed, alphabet, fixed_pen
+    def __init__(self, pool, n, seed, alphabet, fixed_pen=None, augment=False):
+        self.pool, self.n, self.seed, self.alphabet, self.fixed_pen, self.augment = pool, n, seed, alphabet, fixed_pen, augment
 
     def __len__(self):
         return self.n
 
     def __getitem__(self, i):
         rng = random.Random(self.seed * 1000003 + i)
-        strokes, text = compose_line(rng, self.pool)
+        strokes, text = compose_line(rng, self.pool, augment=self.augment)
         pen = self.fixed_pen or rng.uniform(1.4, 3.6)
         gray, w = render(strokes, pen)
         return to_input(gray, w), self.alphabet.encode(text), text

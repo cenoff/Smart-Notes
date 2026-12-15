@@ -63,6 +63,11 @@ export class InkStore {
     }
   }
 
+  /** Everything written in ink mode, per note. Read-only use: it is the live data. */
+  all(): Readonly<OverlayInk> {
+    return this.overlays;
+  }
+
   get(path: string): number[][] {
     return this.overlays[path] ?? [];
   }

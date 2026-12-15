@@ -16,7 +16,7 @@ sys.path.insert(0, HERE)
 import torch
 import onnxruntime as ort
 from lib import (PENS, Alphabet, Lines, collate, batch_inputs, cer_counts, compose_line, deskew, load_words, read_real_lines,
-                 render, split_texts, to_input)
+                 render, split_samples, to_input)
 from convert import load_torch, save_onnx
 
 ap = argparse.ArgumentParser()
@@ -34,6 +34,7 @@ ap.add_argument("--val-frac", type=float, default=0.12)
 ap.add_argument("--val-lines", type=int, default=120)
 ap.add_argument("--workers", type=int, default=-1)
 ap.add_argument("--seed", type=int, default=1)
+ap.add_argument("--no-augment", action="store_true", help="turn off stroke-level augmentation")
 def main():
     global args
     args = ap.parse_args()
@@ -59,9 +60,13 @@ def main():
     # ───────────── data ─────────────
     alpha = Alphabet(args.yml)
     words, skipped = load_words(args.words, alpha)
-    train_pool, val_pool = split_texts(words, args.val_frac, args.seed)
-    log(f"words: {len(words)} samples ({len({w['text'] for w in words})} texts); train {len(train_pool)}, held out {len(val_pool)} "
-        f"({len({w['text'] for w in val_pool})} texts: {sorted({w['text'] for w in val_pool})})")
+    train_pool, val_pool, fam_pool = split_samples(words, args.val_frac)
+    log(f"words: {len(words)} samples ({len({w['text'] for w in words})} texts); train {len(train_pool)}, "
+        f"unseen texts {len(val_pool)} ({sorted({w['text'] for w in val_pool})}), familiar-held-out samples {len(fam_pool)}")
+    FAM_HONEST = len(fam_pool) >= 8
+    if not FAM_HONEST:
+        log("familiar test: too few texts written twice, so it re-uses training samples (optimistic) until more rounds exist")
+        fam_pool = train_pool
     if skipped:
         log(f"NOT USED, characters missing from the model dictionary: {len(skipped)} samples {sorted(set(skipped))}")
     train_vocab = {t.lower() for w in train_pool for t in w["text"].split()}
@@ -70,7 +75,11 @@ def main():
 
 
     workers = args.workers if args.workers >= 0 else (0 if dev == "mps" and os.name == "nt" else min(6, os.cpu_count() or 1))
-    val_set = [Lines(val_pool, args.val_lines, 7777, alpha, fixed_pen=2.4)[i] for i in range(args.val_lines)] if val_pool else []
+    def make_set(pool, seed):
+        ds = Lines(pool, args.val_lines, seed, alpha, fixed_pen=2.4)
+        return [ds[i] for i in range(args.val_lines)] if pool else []
+
+    val_set, fam_set = make_set(val_pool, 7777), make_set(fam_pool, 8888)
 
     # ───────────── model ─────────────
     net, mapping = load_torch(args.model)
@@ -98,15 +107,16 @@ def main():
     def evaluate(model):
         """Returns (cer on held-out synthetic lines, cer on real lines with the app's best-confidence pick, per-line readings)."""
         res = {}
-        if val_set:
-            e = n = 0
-            for i in range(0, len(val_set), 16):
-                chunk = val_set[i:i + 16]
-                out = read_batch(model, batch_inputs([c[0] for c in chunk]))
-                for o, c in zip(out, chunk):
-                    ee, nn = cer_counts(c[2], alpha.decode(o)[0])
-                    e += ee; n += nn
-            res["val"] = e / n
+        for key, ds in (("val", val_set), ("fam", fam_set)):
+            if ds:
+                e = n = 0
+                for i in range(0, len(ds), 16):
+                    chunk = ds[i:i + 16]
+                    out = read_batch(model, batch_inputs([c[0] for c in chunk]))
+                    for o, c in zip(out, chunk):
+                        ee, nn = cer_counts(c[2], alpha.decode(o)[0])
+                        e += ee; n += nn
+                res[key] = e / n
         if real:
             e = n = 0
             rows = []
@@ -127,7 +137,9 @@ def main():
 
 
     def line(r):
-        return f"val(held-out words)={r.get('val', float('nan')):.3f}  real lines={r.get('real', float('nan')):.3f}"
+        g = lambda k: r.get(k, float("nan"))
+        return (f"CER unseen words={g('val'):.3f} (acc {1 - g('val'):.0%})  familiar words={g('fam'):.3f} (acc {1 - g('fam'):.0%}"
+                f"{'' if FAM_HONEST else ', optimistic'})  real lines={g('real'):.3f}")
 
 
     t0 = time.time()
@@ -149,7 +161,7 @@ def main():
             g["lr"] = b * f
 
 
-    train_set = Lines(train_pool, args.steps * args.batch, args.seed, alpha)
+    train_set = Lines(train_pool, args.steps * args.batch, args.seed, alpha, augment=not args.no_augment)
     loader = torch.utils.data.DataLoader(train_set, batch_size=args.batch, shuffle=False, num_workers=workers,
                                          collate_fn=collate, persistent_workers=workers > 0)
     best = {"val": base.get("val", 9.0), "step": 0, "state": None, "res": base}
