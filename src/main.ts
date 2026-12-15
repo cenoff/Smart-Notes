@@ -1,10 +1,17 @@
 import { App, Plugin, PluginSettingTab, Setting } from "obsidian";
+import { InkStore } from "./ink/persist";
 import { PenSpike } from "./spike";
 
 export default class SmartInkPlugin extends Plugin {
   private spike: PenSpike | null = null;
+  private readonly store = new InkStore(this);
 
-  onload(): void {
+  async onload(): Promise<void> {
+    await this.store.load();
+    // iPadOS can stop the app without warning once it is in the background: write before that.
+    this.registerDomEvent(document, "visibilitychange", () => {
+      if (document.visibilityState === "hidden") void this.store.flush();
+    });
     this.addCommand({
       id: "toggle-pen-diagnostics",
       name: "Toggle pen diagnostics (spike)",
@@ -17,6 +24,7 @@ export default class SmartInkPlugin extends Plugin {
   onunload(): void {
     this.spike?.destroy();
     this.spike = null;
+    void this.store.flush();
   }
 
   get diagnosticsOn(): boolean {
@@ -28,7 +36,7 @@ export default class SmartInkPlugin extends Plugin {
       this.spike.destroy();
       this.spike = null;
     } else {
-      this.spike = new PenSpike(this.app);
+      this.spike = new PenSpike(this.app, this.store);
     }
   }
 }

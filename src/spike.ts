@@ -9,10 +9,11 @@ import { Notice, type App } from "obsidian";
 import { GUARD_MODES, InputArbiter, PALM_GRACE_MS, PALM_RADIUS_PX } from "./input/arbiter";
 import { dumpStroke } from "./ink/gestures";
 import { InkLayer } from "./ink/layer";
+import type { InkStore } from "./ink/persist";
 import { fmt, Logger } from "./log";
 import { BENCHMARK_LINES } from "./recog/benchmark";
 import { bestPrefix, cer, groupLines } from "./recog/ctc";
-import { MODELS, Recognizer } from "./recog/engine";
+import { MODELS, Recognizer, describeError } from "./recog/engine";
 import { PEN_VARIANTS, renderLine } from "./recog/render";
 
 export class PenSpike {
@@ -24,12 +25,12 @@ export class PenSpike {
   private readonly recognizer: Recognizer;
   private recognizing = false;
 
-  constructor(app: App) {
+  constructor(app: App, store: InkStore) {
     const logEl = createEl("pre", { cls: "ink-spike-log is-collapsed" });
     this.logger = new Logger(logEl);
     this.logger.setVisible(false);
     this.arbiter = new InputArbiter(this.logger, this.abort.signal);
-    this.layer = new InkLayer(app, this.arbiter, this.logger);
+    this.layer = new InkLayer(app, this.arbiter, this.logger, store);
     this.recognizer = new Recognizer((line) => this.logger.write(line));
     this.panel = this.buildPanel(logEl);
     document.body.append(this.panel);
@@ -37,7 +38,7 @@ export class PenSpike {
     this.logger.write(
       `ready. coalesced=${typeof PointerEvent.prototype.getCoalescedEvents === "function"} ` +
         `maxTouch=${navigator.maxTouchPoints} dpr=${window.devicePixelRatio} ` +
-        `palmRadius=${PALM_RADIUS_PX}px palmGrace=${PALM_GRACE_MS}ms build=0.0.15`,
+        `palmRadius=${PALM_RADIUS_PX}px palmGrace=${PALM_GRACE_MS}ms build=0.0.16`,
     );
   }
 
@@ -60,6 +61,12 @@ export class PenSpike {
     bar.createEl("button", { text: "Undo erase" }).onclick = () => {
       const ok = this.layer.undoErase();
       this.logger.write(ok ? "UNDO erase: strokes restored" : "UNDO erase: nothing to restore");
+    };
+
+    bar.createEl("button", { text: "Clear ink" }).onclick = () => {
+      const n = this.layer.clearInk();
+      this.logger.write(n ? `CLEAR ink: ${n} stroke(s) removed (Undo erase brings them back)` : "CLEAR ink: nothing on the ink-mode page");
+      if (!n) new Notice("Включи Ink mode: чистится его страница.");
     };
 
     const inkBtn = bar.createEl("button", { text: "Ink mode: off" });
@@ -219,8 +226,8 @@ export class PenSpike {
           }
         }
       } catch (err) {
-        this.logger.write(`RECOG ${spec.id} FAILED: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
-        new Notice(`Распознавание (${spec.label}) не удалось, подробности в логе`);
+        this.logger.write(`RECOG ${spec.id} FAILED: ${describeError(err)}`);
+        new Notice(`Распознавание (${spec.label}) не удалось. Если повторяется, полностью перезапусти Obsidian (смахни приложение).`);
         await this.recognizer.release();
       }
     }

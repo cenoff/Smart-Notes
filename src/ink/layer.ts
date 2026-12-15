@@ -3,6 +3,7 @@ import type { InputArbiter } from "../input/arbiter";
 import { fmt, type Logger } from "../log";
 import { InkBlock } from "./block";
 import { InkOverlay } from "./overlay";
+import type { InkStore } from "./persist";
 
 const SCROLL_IDLE_MS = 160;
 
@@ -38,6 +39,7 @@ export class InkLayer {
     private readonly app: App,
     private readonly arbiter: InputArbiter,
     private readonly log: Logger,
+    private readonly store: InkStore,
   ) {
     this.offTap = arbiter.onTap((e) => this.onTap(e));
   }
@@ -68,6 +70,7 @@ export class InkLayer {
     if (this.overlay) {
       this.overlay.destroy();
       this.overlay = null;
+      void this.store.flush();
       this.arbiter.hold(false);
       this.log.write("ink mode OFF");
       return false;
@@ -78,9 +81,19 @@ export class InkLayer {
       return false;
     }
     if (host !== this.host) this.rebind(host);
-    this.overlay = new InkOverlay(host, this.log);
+    // What was written is kept per note, so it comes back after a reload or an update.
+    const path = this.app.workspace.getActiveFile()?.path ?? "";
+    const overlay = new InkOverlay(host, this.log, () => {
+      if (path) this.store.set(path, overlay.getStrokes());
+    });
+    const saved = path ? this.store.get(path) : [];
+    overlay.load(saved);
+    this.overlay = overlay;
     this.arbiter.hold(true);
-    this.log.write("ink mode ON (editors inert, pen writes on the overlay; finger scrolls)");
+    this.log.write(
+      `ink mode ON (editors inert, pen writes on the overlay; finger scrolls)` +
+        (path ? ` ${saved.length} saved stroke(s) restored for ${path}` : " (no file: nothing is saved)"),
+    );
     return true;
   }
 
@@ -90,6 +103,11 @@ export class InkLayer {
     if (this.overlay) return { label: "ink mode overlay", strokes: this.overlay.getStrokes() };
     if (this.blocks.length === 1) return { label: `block #${this.blocks[0]!.id}`, strokes: this.blocks[0]!.getStrokes() };
     return null;
+  }
+
+  /** Wipe the ink-mode page (undo brings it back). Returns how many strokes went. */
+  clearInk(): number {
+    return this.overlay?.clearAll() ?? 0;
   }
 
   /** Undo the most recent scratch-out wherever it happened. */

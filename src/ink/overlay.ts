@@ -39,6 +39,8 @@ export class InkOverlay {
   constructor(
     private readonly host: HTMLElement,
     private readonly log: Logger,
+    /** Called after the set of strokes changed (drawn, erased, restored, cleared). */
+    private readonly onChange: () => void = () => {},
   ) {
     this.el = host.createDiv({ cls: "ink-overlay" });
     this.svg = document.createElementNS(SVG_NS, "svg");
@@ -59,6 +61,25 @@ export class InkOverlay {
     const removed = [...hit].sort((a, b) => a - b).map((index) => ({ index, item: this.strokes[index]! }));
     for (const index of [...hit].sort((a, b) => b - a)) this.strokes.splice(index, 1)[0]!.path.remove();
     this.undoStack.push({ removed, group });
+    this.onChange();
+  }
+
+  /** Draw strokes that were saved earlier. */
+  load(saved: readonly (readonly number[])[]): void {
+    for (const pts of saved) {
+      const path = document.createElementNS(SVG_NS, "path");
+      path.addClass("ink-overlay-path");
+      path.setAttribute("d", pathData([...pts]));
+      this.svg.append(path);
+      this.strokes.push({ pts: [...pts], path });
+    }
+  }
+
+  /** Remove everything; one undo brings it all back. */
+  clearAll(): number {
+    const n = this.strokes.length;
+    if (n) this.eraseStrokes(this.strokes.map((_, i) => i), true);
+    return n;
   }
 
   /** Bring back the last scratch's strokes. Returns false when there is nothing to undo. */
@@ -72,6 +93,7 @@ export class InkOverlay {
       restored += batch.removed.length;
       if (batch.group) break;
     }
+    if (restored) this.onChange();
     return restored > 0;
   }
 
@@ -186,6 +208,7 @@ export class InkOverlay {
       }
     }
     this.strokes.push({ pts: s.pts, path: s.path });
+    this.onChange();
     this.log.write(
       `OVERLAY stroke #${this.strokes.length} points=${s.pts.length / STRIDE} ${fmt(performance.now() - s.t0, 0)}ms ` +
         `(${why})${s.snapped ? " [shape]" : ""}`,

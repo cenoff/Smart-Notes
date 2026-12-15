@@ -40,6 +40,19 @@ export const MODELS: readonly ModelSpec[] = [
 type Ort = typeof import("onnxruntime-web/wasm");
 type Write = (line: string) => void;
 
+/** The runtime lives on globalThis so a plugin reload reuses it: a second copy cannot get its memory. */
+const SHARED_KEY = "__smartInkOrt";
+interface SharedOrt {
+  version: string;
+  ort: Ort;
+}
+
+/** Safari puts the message outside the stack, and the runtime sometimes throws bare numbers or strings. */
+export function describeError(err: unknown): string {
+  if (err instanceof Error) return `${err.name}: ${err.message}${err.stack ? `\n${err.stack}` : ""}`;
+  return `${typeof err}: ${String(err)}`;
+}
+
 export interface LineResult extends Decoded {
   ms: number;
 }
@@ -53,6 +66,12 @@ export class Recognizer {
 
   private async loadOrt(): Promise<Ort> {
     if (this.ort) return this.ort;
+    const shared = (globalThis as Record<string, unknown>)[SHARED_KEY] as SharedOrt | undefined;
+    if (shared?.version === ORT_VERSION) {
+      this.log("ORT reused from the previous plugin load (same WebView)");
+      this.ort = shared.ort;
+      return shared.ort;
+    }
     const t0 = performance.now();
     const ort = await import("onnxruntime-web/wasm");
     this.log(`ORT js loaded in ${Math.round(performance.now() - t0)} ms (v${ORT_VERSION})`);
@@ -66,6 +85,7 @@ export class Recognizer {
     ort.env.wasm.wasmBinary = new Uint8Array(wasm);
     ort.env.wasm.numThreads = 1;
     ort.env.wasm.proxy = false;
+    (globalThis as Record<string, unknown>)[SHARED_KEY] = { version: ORT_VERSION, ort } satisfies SharedOrt;
     this.ort = ort;
     return ort;
   }
