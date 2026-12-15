@@ -1,4 +1,4 @@
-import { Plugin } from "obsidian";
+import { App, Plugin, PluginSettingTab, Setting } from "obsidian";
 import { PenSpike } from "./spike";
 
 export default class SmartInkPlugin extends Plugin {
@@ -10,6 +10,8 @@ export default class SmartInkPlugin extends Plugin {
       name: "Toggle pen diagnostics (spike)",
       callback: () => this.toggleSpike(),
     });
+    this.addRibbonIcon("pencil", "Smart Ink: pen diagnostics", () => this.toggleSpike());
+    this.addSettingTab(new SmartInkSettingTab(this.app, this));
   }
 
   onunload(): void {
@@ -17,12 +19,37 @@ export default class SmartInkPlugin extends Plugin {
     this.spike = null;
   }
 
-  private toggleSpike(): void {
+  get diagnosticsOn(): boolean {
+    return this.spike !== null;
+  }
+
+  toggleSpike(): void {
     if (this.spike) {
       this.spike.destroy();
       this.spike = null;
     } else {
       this.spike = new PenSpike();
     }
+  }
+}
+
+class SmartInkSettingTab extends PluginSettingTab {
+  constructor(app: App, private readonly plugin: SmartInkPlugin) {
+    super(app, plugin);
+  }
+
+  display(): void {
+    const { containerEl } = this;
+    containerEl.empty();
+
+    new Setting(containerEl)
+      .setName("Pen diagnostics")
+      .setDesc(
+        "Shows a panel with Apple Pencil events at the bottom of the screen. " +
+          "Close this window after turning it on, then write over a note.",
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.diagnosticsOn).onChange(() => this.plugin.toggleSpike()),
+      );
   }
 }
