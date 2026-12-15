@@ -1,9 +1,16 @@
 import type { InputArbiter } from "../input/arbiter";
 import { fmt, type Logger } from "../log";
+import {
+  HOLD_JITTER_PX,
+  HOLD_MS,
+  STRIDE,
+  findScratchTargets,
+  recognizeShape,
+  shapeToStroke,
+} from "./gestures";
 
 const MIN_W = 96;
 const MIN_H = 64;
-const STRIDE = 4; // x, y, pressure, t
 
 type Corner = "nw" | "ne" | "sw" | "se";
 const CORNERS: readonly Corner[] = ["nw", "ne", "sw", "se"];
@@ -20,6 +27,10 @@ interface InkGesture {
   id: number;
   t0: number;
   pts: number[];
+  /** Last point that moved beyond the jitter radius; QuickShape fires when the pen rests here. */
+  anchor: { x: number; y: number };
+  holdTimer: number;
+  snapped: boolean;
 }
 
 interface TransformGesture {
@@ -127,6 +138,7 @@ export class InkBlock {
   }
 
   destroy(): void {
+    if (this.gesture?.kind === "ink") window.clearTimeout(this.gesture.holdTimer);
     this.offPenDown();
     this.el.remove();
   }
@@ -212,8 +224,40 @@ export class InkBlock {
     const g = this.gesture;
     if (g?.kind !== "ink") return;
     this.gesture = null;
-    if (g.pts.length) this.strokes.push(g.pts);
-    this.log.write(`INK block#${this.id} stroke #${this.strokes.length} points=${g.pts.length / STRIDE} (${why})`);
+    window.clearTimeout(g.holdTimer);
+    if (!g.pts.length) return;
+
+    if (!g.snapped) {
+      const { metrics, hit } = findScratchTargets(g.pts, this.strokes);
+      const note = `turns=${metrics.turns} len/diag=${fmt(metrics.ratio)} diag=${fmt(metrics.diag, 0)}`;
+      if (hit) {
+        // Highest index first so earlier splices don't shift the rest.
+        for (const index of [...hit].sort((x, y) => y - x)) this.strokes.splice(index, 1);
+        this.redraw();
+        this.log.write(`SCRATCH erased ${hit.length} stroke(s) in block#${this.id} (${note})`);
+        return;
+      }
+      if (metrics.turns >= 3) this.log.write(`scratch-like but not erasing: ${note}`);
+    }
+    this.strokes.push(g.pts);
+    this.log.write(
+      `INK block#${this.id} stroke #${this.strokes.length} points=${g.pts.length / STRIDE} (${why})` +
+        (g.snapped ? " [shape]" : ""),
+    );
+  }
+
+  /** Pen rested after drawing: replace the stroke with the shape it was aiming for. */
+  private snapToShape(g: InkGesture): void {
+    if (this.gesture !== g || g.snapped) return;
+    const shape = recognizeShape(g.pts);
+    if (!shape) {
+      this.log.write(`HOLD: no shape recognised (${g.pts.length / STRIDE} points)`);
+      return;
+    }
+    g.pts = shapeToStroke(shape, g.pts);
+    g.snapped = true;
+    this.redraw(g.pts);
+    this.log.write(`QUICKSHAPE ${shape.kind} (${shape.detail})`);
   }
 
   private beginInk(e: PointerEvent): void {
@@ -226,12 +270,26 @@ export class InkBlock {
     } catch (err) {
       this.log.write(`INK setPointerCapture failed: ${String(err)}`);
     }
-    const g: InkGesture = { kind: "ink", id: e.pointerId, t0: e.timeStamp, pts: [] };
+    const g: InkGesture = {
+      kind: "ink",
+      id: e.pointerId,
+      t0: e.timeStamp,
+      pts: [],
+      anchor: { x: e.clientX, y: e.clientY },
+      holdTimer: 0,
+      snapped: false,
+    };
     this.gesture = g;
     this.addPoint(g, e, this.canvas.getBoundingClientRect());
   }
 
   private addPoint(g: InkGesture, p: PointerEvent, rect: DOMRect): void {
+    if (g.snapped) return;
+    if (Math.hypot(p.clientX - g.anchor.x, p.clientY - g.anchor.y) > HOLD_JITTER_PX || !g.pts.length) {
+      g.anchor = { x: p.clientX, y: p.clientY };
+      window.clearTimeout(g.holdTimer);
+      g.holdTimer = window.setTimeout(() => this.snapToShape(g), HOLD_MS);
+    }
     const x = p.clientX - rect.left;
     const y = p.clientY - rect.top;
     const pressure = this.arbiter.pressure();
@@ -248,9 +306,10 @@ export class InkBlock {
     this.ctx.stroke();
   }
 
-  private redraw(): void {
+  private redraw(live?: number[]): void {
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    for (const pts of this.strokes) {
+    const all = live ? [...this.strokes, live] : this.strokes;
+    for (const pts of all) {
       for (let i = STRIDE; i < pts.length; i += STRIDE) {
         this.segment(pts[i - 4]!, pts[i - 3]!, pts[i]!, pts[i + 1]!, pts[i + 2]!);
       }
