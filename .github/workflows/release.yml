@@ -39,9 +39,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          flags=""
-          case "$GITHUB_REF_NAME" in *-*) flags="--prerelease" ;; esac
-          gh release create "$GITHUB_REF_NAME" $flags \
-            --title "$GITHUB_REF_NAME" \
-            --generate-notes \
-            dist/main.js dist/manifest.json dist/styles.css
+          assets="dist/main.js dist/manifest.json dist/styles.css"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            # A release for this tag was already created by hand: just attach the build.
+            gh release upload "$GITHUB_REF_NAME" $assets --clobber
+          else
+            flags=""
+            case "$GITHUB_REF_NAME" in *-*) flags="--prerelease" ;; esac
+            gh release create "$GITHUB_REF_NAME" $flags \
+              --title "$GITHUB_REF_NAME" \
+              --generate-notes \
+              $assets
+          fi
