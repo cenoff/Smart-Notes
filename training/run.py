@@ -34,6 +34,7 @@ ap.add_argument("--val-frac", type=float, default=0.12)
 ap.add_argument("--val-lines", type=int, default=120)
 ap.add_argument("--workers", type=int, default=-1)
 ap.add_argument("--seed", type=int, default=1)
+ap.add_argument("--all-data", action="store_true", help="train on every sample (the tests then see training words) and export the final weights: for the model you will actually use")
 ap.add_argument("--no-augment", action="store_true", help="turn off stroke-level augmentation")
 def main():
     global args
@@ -63,7 +64,10 @@ def main():
     train_pool, val_pool, fam_pool = split_samples(words, args.val_frac)
     log(f"words: {len(words)} samples ({len({w['text'] for w in words})} texts); train {len(train_pool)}, "
         f"unseen texts {len(val_pool)} ({sorted({w['text'] for w in val_pool})}), familiar-held-out samples {len(fam_pool)}")
-    FAM_HONEST = len(fam_pool) >= 8
+    if args.all_data:
+        train_pool = list(words)
+        log("ALL-DATA mode: every sample is trained on, so the test numbers below are optimistic; the last step is exported")
+    FAM_HONEST = len(fam_pool) >= 8 and not args.all_data
     if not FAM_HONEST:
         log("familiar test: too few texts written twice, so it re-uses training samples (optimistic) until more rounds exist")
         fam_pool = train_pool
@@ -187,7 +191,7 @@ def main():
         if (step + 1) % args.eval_every == 0 or step + 1 == args.steps:
             r = evaluate(net)
             mark = ""
-            if r.get("val", 9.0) < best["val"]:
+            if args.all_data or r.get("val", 9.0) < best["val"]:
                 best.update(val=r["val"], step=step + 1, res=r, state={k: v.detach().cpu().clone() for k, v in net.named_parameters()})
                 mark = "  <- best"
             log(f"EVAL step {step + 1}  {line(r)}{mark}")
