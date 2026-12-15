@@ -11,11 +11,18 @@ export interface ModelSpec {
   repo: string;
   mb: number;
   note: string;
-  /** A model file kept in the vault (fine-tuned on the user's handwriting); `repo` then only supplies the dictionary. */
+  /** A fine-tuned model (the user's handwriting); `repo` then only supplies the dictionary. */
   vaultPath?: string;
+  /** Where to fetch the fine-tuned model when the vault has no copy; cached per device under `cacheKey`. */
+  url?: string;
+  cacheKey?: string;
 }
 
+/** A copy in the vault wins (manual override); otherwise the release asset is downloaded once per device. */
 export const USER_MODEL_PATH = "Smart Ink/cyr-medium-user.onnx";
+/** Bump the tag and the cache key together when a retrained model is published. */
+const USER_MODEL_TAG = "model-1";
+export const USER_MODEL_URL = `https://github.com/cenoff/Smart-Notes/releases/download/${USER_MODEL_TAG}/cyr-medium-user.onnx`;
 
 export const MODELS: readonly ModelSpec[] = [
   {
@@ -44,8 +51,10 @@ export const MODELS: readonly ModelSpec[] = [
     label: "Cyrillic medium: мой почерк",
     repo: "metrika-labs/PP-OCRv6_medium_rec_cyrillic_onnx",
     mb: 63,
-    note: `дообучена на твоём почерке; файл ${USER_MODEL_PATH} в хранилище`,
+    note: "дообучена на твоём почерке; скачивается с GitHub один раз",
     vaultPath: USER_MODEL_PATH,
+    url: USER_MODEL_URL,
+    cacheKey: `cyr-medium-user-${USER_MODEL_TAG}.onnx`,
   },
 ];
 
@@ -112,11 +121,12 @@ export class Recognizer {
     const ort = await this.loadOrt();
     const base = `https://huggingface.co/${spec.repo}/resolve/main`;
     let onnx: ArrayBuffer;
-    if (spec.vaultPath) {
-      const local = await this.readVault(spec.vaultPath);
-      if (!local) throw new Error(`нет файла ${spec.vaultPath} в хранилище: положи туда дообученную модель`);
+    const local = spec.vaultPath ? await this.readVault(spec.vaultPath) : null;
+    if (spec.vaultPath && local) {
       this.log(`model from the vault: ${spec.vaultPath} (${(local.byteLength / 1e6).toFixed(1)} MB)`);
       onnx = local;
+    } else if (spec.url && spec.cacheKey) {
+      onnx = await download(spec.cacheKey, spec.url, this.log);
     } else {
       onnx = await download(`${spec.id}.onnx`, `${base}/inference.onnx`, this.log);
     }
