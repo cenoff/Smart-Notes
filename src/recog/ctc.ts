@@ -109,6 +109,28 @@ export function decodeCtc(scores: ArrayLike<number>, steps: number, classes: num
   return { text, confidence: count ? sum / count : 0 };
 }
 
+// ───────────────────────── error rate ─────────────────────────
+
+function editDistance(a: readonly string[], b: readonly string[]): number {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j]! + 1, cur[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[b.length]!;
+}
+
+/** Character error rate: edits needed to turn `hyp` into `ref`, over the length of `ref`. */
+export function cer(ref: string, hyp: string, ignoreCase = false): number {
+  const norm = (t: string): string[] => [...(ignoreCase ? t.toLowerCase() : t).replace(/\s+/g, " ").trim()];
+  const r = norm(ref);
+  if (!r.length) return norm(hyp).length ? 1 : 0;
+  return editDistance(r, norm(hyp)) / r.length;
+}
+
 // ───────────────────────── stroke → line grouping ─────────────────────────
 
 const STRIDE = 4;

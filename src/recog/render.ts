@@ -2,7 +2,9 @@ import { REC_HEIGHT, REC_MAX_WIDTH } from "./ctc";
 
 const STRIDE = 4;
 /** Ink thickness in the model's 48px-high picture; PP-OCR trained on pen-like strokes of this weight. */
-const PEN_PX = 3.2;
+const PEN_PX = 3.4;
+/** Ink weights tried per line; the surest reading wins. */
+export const PEN_VARIANTS: readonly number[] = [2.4, 3.4, 4.6];
 /** Share of the line's height kept as white margin above, below and beside the ink. */
 const MARGIN = 0.25;
 
@@ -14,7 +16,7 @@ export interface LineImage {
 }
 
 /** Draw one line of handwriting black-on-white at the recogniser's input height. */
-export function renderLine(strokes: readonly (readonly number[])[]): LineImage {
+export function renderLine(strokes: readonly (readonly number[])[], penPx = PEN_PX): LineImage {
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
@@ -45,7 +47,7 @@ export function renderLine(strokes: readonly (readonly number[])[]): LineImage {
   ctx.fillRect(0, 0, width, REC_HEIGHT);
   ctx.strokeStyle = "#000";
   ctx.fillStyle = "#000";
-  ctx.lineWidth = PEN_PX;
+  ctx.lineWidth = penPx;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
 

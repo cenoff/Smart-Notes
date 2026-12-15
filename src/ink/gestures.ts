@@ -9,12 +9,15 @@ export const STRIDE = 4;
 export const SCRATCH_MIN_TURNS = 5;
 export const SCRATCH_MIN_DIAG_PX = 40;
 /** Path length over bounding-box diagonal; a circle is ~2.2, a zig-zag is far above. */
-export const SCRATCH_MIN_LEN_RATIO = 2.5;
-/** A stroke is erased when this share of its points lies under the scratch. */
-export const SCRATCH_COVER = 0.5;
+export const SCRATCH_MIN_LEN_RATIO = 3.8;
 const SCRATCH_PAD_PX = 10;
-/** A stroke the scratch crosses at least this often is erased even if the scratch doesn't cover most of it. */
-export const SCRATCH_MIN_CROSSINGS = 3;
+/** Share of a stroke that has to lie inside the scratch's box at all. */
+const SCRATCH_MIN_INSIDE = 0.25;
+/** Of those points, the share that must lie right next to the scratch's own path (a dense mesh). */
+const SCRATCH_MIN_NEAR = 0.75;
+/** "Right next to" in px: about 0.7 of the gap between zig-zag legs, within these limits. */
+const SCRATCH_NEAR_MIN_PX = 10;
+const SCRATCH_NEAR_MAX_PX = 24;
 /** Live erase re-checks the growing stroke at most this often. */
 const SCRATCH_LIVE_INTERVAL_MS = 60;
 
@@ -169,9 +172,9 @@ export const looksLikeScratch = (m: ScratchMetrics): boolean =>
 export function findScratchTargets(
   scratch: number[],
   strokes: readonly number[][],
-): { metrics: ScratchMetrics; hit: number[] | null } {
+): { metrics: ScratchMetrics; hit: number[] | null; report: string } {
   const metrics = scratchMetrics(scratch);
-  if (!looksLikeScratch(metrics)) return { metrics, hit: null };
+  if (!looksLikeScratch(metrics)) return { metrics, hit: null, report: "" };
 
   const b = bounds(toPoints(scratch));
   const x0 = b.minX - SCRATCH_PAD_PX;
@@ -179,40 +182,27 @@ export function findScratchTargets(
   const x1 = b.maxX + SCRATCH_PAD_PX;
   const y1 = b.maxY + SCRATCH_PAD_PX;
 
+  // A real scratch is a dense mesh: the legs of the zig-zag are only a few px apart, so whatever it
+  // erases has its points hugging the scratch's own path. Letters merely crossing old ink do not.
   const S = resample(toPoints(scratch), 4);
+  const spacing = Math.max(b.maxX - b.minX, b.maxY - b.minY) / (metrics.turns + 1);
+  const near = Math.min(SCRATCH_NEAR_MAX_PX, Math.max(SCRATCH_NEAR_MIN_PX, spacing * 0.7));
+
   const hit: number[] = [];
+  const notes: string[] = [];
   strokes.forEach((stroke, index) => {
-    const P = toPoints(stroke);
+    const P = resample(toPoints(stroke), 4);
     if (!P.length) return;
-    const inside = P.filter((p) => p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1).length;
-    if (inside / P.length >= SCRATCH_COVER) {
-      hit.push(index);
-      return;
-    }
-    // Long strokes (a whole cursive word) are rarely covered by the scratch's box; zig-zagging
-    // across them leaves many crossings instead.
-    if (inside >= 2 && crossings(S, resample(P, 4)) >= SCRATCH_MIN_CROSSINGS) hit.push(index);
+    const inside = P.filter((p) => p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1);
+    const insideShare = inside.length / P.length;
+    if (insideShare < SCRATCH_MIN_INSIDE) return;
+    const close = inside.filter((p) => S.some((q) => Math.abs(q.x - p.x) <= near && Math.abs(q.y - p.y) <= near && dist(p, q) <= near));
+    const nearShare = close.length / inside.length;
+    notes.push(`#${index}:in=${insideShare.toFixed(2)},near=${nearShare.toFixed(2)}`);
+    if (nearShare >= SCRATCH_MIN_NEAR) hit.push(index);
   });
-  return { metrics, hit: hit.length ? hit : null };
-}
-
-function segmentsCross(a: Pt, b: Pt, c: Pt, d: Pt): boolean {
-  const o = (p: Pt, q: Pt, r: Pt): number => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
-  return o(a, b, c) * o(a, b, d) < 0 && o(c, d, a) * o(c, d, b) < 0;
-}
-
-/** How many times path `a` crosses path `b` (both resampled). */
-function crossings(a: Pt[], b: Pt[]): number {
-  let count = 0;
-  for (let i = 1; i < a.length; i++) {
-    const lo = Math.min(a[i - 1]!.x, a[i]!.x);
-    const hi = Math.max(a[i - 1]!.x, a[i]!.x);
-    for (let j = 1; j < b.length; j++) {
-      if (Math.max(b[j - 1]!.x, b[j]!.x) < lo || Math.min(b[j - 1]!.x, b[j]!.x) > hi) continue;
-      if (segmentsCross(a[i - 1]!, a[i]!, b[j - 1]!, b[j]!)) count++;
-    }
-  }
-  return count;
+  const report = `D=${near.toFixed(0)}px ${notes.join(" ")}`;
+  return { metrics, hit: hit.length ? hit : null, report };
 }
 
 /**
@@ -222,14 +212,17 @@ function crossings(a: Pt[], b: Pt[]): number {
  */
 export class LiveScratch {
   erasing = false;
+  /** Why the last erase fired (for the on-screen log). */
+  report = "";
   private last = -Infinity;
 
   /** Indices (into `strokes`) to erase right now, or null when nothing changed. `now` is in ms. */
   update(pts: number[], strokes: readonly number[][], now: number): number[] | null {
     if (now - this.last < SCRATCH_LIVE_INTERVAL_MS || !strokes.length) return null;
     this.last = now;
-    const { hit } = findScratchTargets(pts, strokes);
+    const { metrics, hit, report } = findScratchTargets(pts, strokes);
     if (!hit) return null;
+    this.report = `turns=${metrics.turns} len/diag=${metrics.ratio.toFixed(1)} ${report}`;
     this.erasing = true;
     return hit;
   }

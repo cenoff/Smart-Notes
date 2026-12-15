@@ -7,11 +7,12 @@
  */
 import { Notice, type App } from "obsidian";
 import { GUARD_MODES, InputArbiter, PALM_GRACE_MS, PALM_RADIUS_PX } from "./input/arbiter";
+import { dumpStroke } from "./ink/gestures";
 import { InkLayer } from "./ink/layer";
 import { Logger } from "./log";
-import { groupLines } from "./recog/ctc";
+import { cer, groupLines } from "./recog/ctc";
 import { MODELS, Recognizer } from "./recog/engine";
-import { renderLine } from "./recog/render";
+import { PEN_VARIANTS, renderLine } from "./recog/render";
 
 export class PenSpike {
   private readonly abort = new AbortController();
@@ -54,6 +55,11 @@ export class PenSpike {
     bar.createEl("button", { text: "+ Ink block" }).onclick = () => this.layer.add();
     bar.createEl("button", { text: "Delete block" }).onclick = () => this.layer.deleteSelected();
 
+    bar.createEl("button", { text: "Undo erase" }).onclick = () => {
+      const ok = this.layer.undoErase();
+      this.logger.write(ok ? "UNDO erase: strokes restored" : "UNDO erase: nothing to restore");
+    };
+
     const inkBtn = bar.createEl("button", { text: "Ink mode: off" });
     inkBtn.onclick = () => inkBtn.setText(`Ink mode: ${this.layer.toggleOverlay() ? "ON" : "off"}`);
 
@@ -76,12 +82,14 @@ export class PenSpike {
     const select = recogBar.createEl("select");
     for (const m of MODELS) select.createEl("option", { text: `${m.label} (${m.mb} MB)`, value: m.id });
     select.createEl("option", { text: "Все модели подряд", value: "all" });
+    const expected = recogBar.createEl("input", { type: "text", placeholder: "эталон: что написано (строки через /)" });
+    expected.addClass("ink-recog-expected");
     const recogBtn = recogBar.createEl("button", { text: "Recognize" });
     recogBtn.onclick = () => {
       if (this.recognizing) return;
       this.recognizing = true;
       recogBtn.setText("…");
-      void this.recognize(select.value, results).finally(() => {
+      void this.recognize(select.value, results, expected.value).finally(() => {
         this.recognizing = false;
         recogBtn.setText("Recognize");
       });
@@ -91,19 +99,38 @@ export class PenSpike {
     return panel;
   }
 
-  /** Render each handwritten line, run the chosen recogniser(s) and show text plus what the model saw. */
-  private async recognize(which: string, results: HTMLElement): Promise<void> {
+  /**
+   * Render each handwritten line at three ink weights, run the chosen recogniser(s) and show text plus
+   * what the model saw. With an expected text the character error rate goes into the log, so models
+   * and settings can be compared on the user's own handwriting.
+   */
+  private async recognize(which: string, results: HTMLElement, expectedRaw: string): Promise<void> {
     const target = this.layer.recognitionTarget();
     if (!target || !target.strokes.length) {
       new Notice("Выбери блок (тап по нему) или включи Ink mode и напиши строку.");
       return;
     }
     results.empty();
-    const lines = groupLines(target.strokes).map((l) => renderLine(l.strokes.map((i) => target.strokes[i]!)));
-    this.logger.write(`RECOG ${target.label}: ${target.strokes.length} strokes -> ${lines.length} line(s)`);
+    const groups = groupLines(target.strokes);
+    const lineStrokes = groups.map((l) => l.strokes.map((i) => target.strokes[i]!));
+    const variants = lineStrokes.map((strokes) => PEN_VARIANTS.map((px) => renderLine(strokes, px)));
+    const expected = expectedRaw
+      .split("/")
+      .map((t) => t.trim())
+      .filter((t) => t.length);
+    const haveTruth = expected.length === lineStrokes.length;
+    this.logger.write(
+      `RECOG ${target.label}: ${target.strokes.length} strokes -> ${lineStrokes.length} line(s)` +
+        (expected.length ? (haveTruth ? " (with expected text)" : ` (expected has ${expected.length} lines, ignored)`) : ""),
+    );
+    // The raw ink, so a line can be replayed offline against any model or rendering setting.
+    lineStrokes.forEach((strokes, i) =>
+      this.logger.write(`INKLINE ${i + 1}: ${strokes.map((s) => dumpStroke([...s], 40)).join(" | ")}`),
+    );
+
     const row = results.createDiv({ cls: "ink-recog-previews" });
-    for (const l of lines) {
-      const c = row.appendChild(l.canvas);
+    for (const v of variants) {
+      const c = row.appendChild(v[1]!.canvas);
       c.addClass("ink-recog-preview");
     }
 
@@ -113,12 +140,19 @@ export class PenSpike {
         await this.recognizer.use(spec);
         const out = results.createDiv({ cls: "ink-recog-model" });
         out.createDiv({ text: spec.label, cls: "ink-recog-name" });
-        for (const [i, line] of lines.entries()) {
-          const r = await this.recognizer.recognize(line);
-          out.createDiv({ text: r.text || "(пусто)", cls: "ink-recog-text" });
+        for (const [i, v] of variants.entries()) {
+          let best: { text: string; confidence: number; px: number; ms: number } | null = null;
+          const all: string[] = [];
+          for (const [k, image] of v.entries()) {
+            const r = await this.recognizer.recognize(image);
+            const px = PEN_VARIANTS[k]!;
+            const err = haveTruth ? ` cer=${cer(expected[i]!, r.text, true).toFixed(2)}` : "";
+            all.push(`pen${px}: ${JSON.stringify(r.text)} conf=${r.confidence.toFixed(3)}${err}`);
+            if (!best || r.confidence > best.confidence) best = { text: r.text, confidence: r.confidence, px, ms: r.ms };
+          }
+          out.createDiv({ text: best!.text || "(пусто)", cls: "ink-recog-text" });
           this.logger.write(
-            `RECOG ${spec.id} line ${i + 1}/${lines.length}: ${JSON.stringify(r.text)} conf=${r.confidence.toFixed(3)} ` +
-              `${Math.round(r.ms)}ms width=${line.width}px`,
+            `RECOG ${spec.id} line ${i + 1}/${variants.length} width=${v[1]!.width}px ${Math.round(best!.ms)}ms | ${all.join(" | ")}`,
           );
         }
       } catch (err) {

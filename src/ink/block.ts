@@ -138,6 +138,29 @@ export class InkBlock {
     return Math.hypot(x - this.rect.x, y - this.rect.y);
   }
 
+  /** Erased stroke batches, newest last; `group` marks the first batch of one scratch gesture. */
+  private readonly undoStack: { removed: { index: number; stroke: number[] }[]; group: boolean }[] = [];
+
+  /** Remove strokes (highest index first so earlier splices don't shift the rest), remembering them. */
+  private eraseStrokes(hit: number[], group: boolean): void {
+    const removed = [...hit].sort((a, b) => a - b).map((index) => ({ index, stroke: this.strokes[index]! }));
+    for (const index of [...hit].sort((a, b) => b - a)) this.strokes.splice(index, 1);
+    this.undoStack.push({ removed, group });
+    this.redraw();
+  }
+
+  /** Bring back the last scratch's strokes. Returns false when there is nothing to undo. */
+  undoErase(): boolean {
+    let restored = 0;
+    for (let batch = this.undoStack.pop(); batch; batch = this.undoStack.pop()) {
+      for (const { index, stroke } of batch.removed) this.strokes.splice(index, 0, stroke);
+      restored += batch.removed.length;
+      if (batch.group) break;
+    }
+    if (restored) this.redraw();
+    return restored > 0;
+  }
+
   /** Committed strokes, for recognition. */
   getStrokes(): readonly (readonly number[])[] {
     return this.strokes;
@@ -238,13 +261,11 @@ export class InkBlock {
     }
 
     if (!g.snapped) {
-      const { metrics, hit } = findScratchTargets(g.pts, this.strokes);
+      const { metrics, hit, report } = findScratchTargets(g.pts, this.strokes);
       const note = `turns=${metrics.turns} len/diag=${fmt(metrics.ratio)} diag=${fmt(metrics.diag, 0)}`;
       if (hit) {
-        // Highest index first so earlier splices don't shift the rest.
-        for (const index of [...hit].sort((x, y) => y - x)) this.strokes.splice(index, 1);
-        this.redraw();
-        this.log.write(`SCRATCH erased ${hit.length} stroke(s) in block#${this.id} (${note})`);
+        this.eraseStrokes(hit, true);
+        this.log.write(`SCRATCH erased ${hit.length} stroke(s) in block#${this.id} (${note}) ${report}`);
         return;
       }
       if (metrics.turns >= 3) this.log.write(`scratch-like but not erasing: ${note}`);
@@ -302,8 +323,7 @@ export class InkBlock {
       g.pts.push(p.clientX - rect.left, p.clientY - rect.top, 0.5, p.timeStamp - g.t0);
       const hit = g.scratch.update(g.pts, this.strokes, p.timeStamp);
       if (hit) {
-        for (const index of [...hit].sort((a, b) => b - a)) this.strokes.splice(index, 1);
-        this.redraw();
+        this.eraseStrokes(hit, false);
         this.log.write(`SCRATCH erased ${hit.length} more stroke(s) in block#${this.id} (live)`);
       }
       return;
@@ -318,9 +338,10 @@ export class InkBlock {
 
     const hit = g.scratch.update(g.pts, this.strokes, p.timeStamp);
     if (hit) {
-      for (const index of [...hit].sort((a, b) => b - a)) this.strokes.splice(index, 1);
-      this.redraw();
-      this.log.write(`SCRATCH erased ${hit.length} stroke(s) in block#${this.id} after ${fmt(p.timeStamp - g.t0, 0)}ms (live)`);
+      this.eraseStrokes(hit, true);
+      this.log.write(
+        `SCRATCH erased ${hit.length} stroke(s) in block#${this.id} after ${fmt(p.timeStamp - g.t0, 0)}ms (live) ${g.scratch.report}`,
+      );
     }
   }
 

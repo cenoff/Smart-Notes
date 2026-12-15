@@ -92,6 +92,13 @@ export class InkLayer {
     return null;
   }
 
+  /** Undo the most recent scratch-out wherever it happened. */
+  undoErase(): boolean {
+    if (this.selected?.undoErase()) return true;
+    if (this.overlay?.undoErase()) return true;
+    return this.blocks.some((b) => b.undoErase());
+  }
+
   deleteSelected(): void {
     const block = this.selected;
     if (!block) return;

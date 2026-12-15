@@ -52,6 +52,29 @@ export class InkOverlay {
     this.el.addEventListener("pointercancel", (e) => this.onEnd(e));
   }
 
+  private readonly undoStack: { removed: { index: number; item: Stroke }[]; group: boolean }[] = [];
+
+  /** Remove strokes from the picture, remembering them so the scratch can be undone. */
+  private eraseStrokes(hit: number[], group: boolean): void {
+    const removed = [...hit].sort((a, b) => a - b).map((index) => ({ index, item: this.strokes[index]! }));
+    for (const index of [...hit].sort((a, b) => b - a)) this.strokes.splice(index, 1)[0]!.path.remove();
+    this.undoStack.push({ removed, group });
+  }
+
+  /** Bring back the last scratch's strokes. Returns false when there is nothing to undo. */
+  undoErase(): boolean {
+    let restored = 0;
+    for (let batch = this.undoStack.pop(); batch; batch = this.undoStack.pop()) {
+      for (const { index, item } of batch.removed) {
+        this.strokes.splice(index, 0, item);
+        this.svg.append(item.path);
+      }
+      restored += batch.removed.length;
+      if (batch.group) break;
+    }
+    return restored > 0;
+  }
+
   /** Committed strokes, for recognition. */
   getStrokes(): readonly (readonly number[])[] {
     return this.strokes.map((s) => s.pts);
@@ -106,15 +129,16 @@ export class InkOverlay {
       s.path.setAttribute("d", pathData(s.pts));
       s.hold.move(p.clientX, p.clientY);
     }
+    const wasErasing = s.scratch.erasing;
     const hit = s.scratch.update(
       s.pts,
       this.strokes.map((x) => x.pts),
       p.timeStamp,
     );
     if (hit) {
-      for (const index of [...hit].sort((a, b) => b - a)) this.strokes.splice(index, 1)[0]!.path.remove();
+      this.eraseStrokes(hit, !wasErasing);
       s.path.remove();
-      this.log.write(`SCRATCH erased ${hit.length} overlay stroke(s) (live, ${fmt(p.timeStamp - s.origin, 0)}ms)`);
+      this.log.write(`SCRATCH erased ${hit.length} overlay stroke(s) (live, ${fmt(p.timeStamp - s.origin, 0)}ms) ${s.scratch.report}`);
     }
   }
 
@@ -148,15 +172,15 @@ export class InkOverlay {
     }
 
     if (!s.snapped) {
-      const { metrics, hit } = findScratchTargets(
+      const { metrics, hit, report } = findScratchTargets(
         s.pts,
         this.strokes.map((x) => x.pts),
       );
       if (hit) {
-        for (const index of [...hit].sort((a, b) => b - a)) this.strokes.splice(index, 1)[0]!.path.remove();
+        this.eraseStrokes(hit, true);
         s.path.remove();
         this.log.write(
-          `SCRATCH erased ${hit.length} overlay stroke(s) (turns=${metrics.turns} len/diag=${fmt(metrics.ratio)})`,
+          `SCRATCH erased ${hit.length} overlay stroke(s) (turns=${metrics.turns} len/diag=${fmt(metrics.ratio)}) ${report}`,
         );
         return;
       }

@@ -251,8 +251,19 @@ test("scratching over a word erases exactly that word's strokes", () => {
 // One long cursive "word" drawn as a single stroke: a scratch over its middle covers well under half of it.
 const cursive = stroke([[100, 120], [140, 100], [180, 130], [220, 100], [260, 130], [300, 100], [340, 130], [380, 100], [420, 125]]);
 
-test("scratching across part of a long single-stroke word still erases it (crossings)", () => {
-  const scratch = zigzag(200, 290, 90, 140, 8);
+/** What a hand really does: vertical legs, stepping across the area, a few px apart. */
+function sweep(x0, x1, y0, y1, step) {
+  const pts = [];
+  let down = true;
+  for (let x = x0; x <= x1; x += step) {
+    pts.push([x, down ? y0 : y1], [x + step / 2, down ? y1 : y0]);
+    down = !down;
+  }
+  return stroke(pts, { jitter: 2 });
+}
+
+test("a dense scratch over part of a long single-stroke word still erases it", () => {
+  const scratch = sweep(200, 290, 90, 140, 7);
   const { hit } = g.findScratchTargets(scratch, [cursive, faraway]);
   assert.deepEqual(hit, [0]);
 });
@@ -281,6 +292,34 @@ test("LiveScratch stays quiet for ordinary strokes over existing ink", () => {
     assert.equal(live.update(wave.slice(0, i * g.STRIDE), word, i * 20), null);
   }
   assert.equal(live.erasing, false);
+});
+
+// A cursive word with plenty of loops: lots of turns, drawn over earlier ink.
+function cursiveWord(x0, y0, letters) {
+  const pts = [[x0, y0]];
+  let x = x0;
+  for (let i = 0; i < letters; i++) {
+    pts.push([x + 10, y0 - 22], [x + 16, y0 + 4], [x + 26, y0 - 20], [x + 32, y0 + 2]);
+    x += 34;
+  }
+  return stroke(pts, { jitter: 1.5 });
+}
+
+test("writing letters across earlier ink is not a scratch (the false erase from the iPad log)", () => {
+  const earlier = [cursiveWord(100, 120, 6), stroke([[110, 90], [112, 140]]), stroke([[180, 88], [178, 140]])];
+  const next = cursiveWord(120, 124, 4);
+  const { hit } = g.findScratchTargets(next, earlier);
+  assert.equal(hit, null);
+  const live = new g.LiveScratch();
+  for (let i = 6; i <= next.length / g.STRIDE; i += 2) {
+    assert.equal(live.update(next.slice(0, i * g.STRIDE), earlier, i * 20), null);
+  }
+});
+
+test("a short zig-zag letter drawn over an earlier stroke does not erase it", () => {
+  const earlier = [stroke([[100, 100], [160, 100]])];
+  const letter = stroke([[100, 90], [112, 125], [124, 90], [136, 125], [148, 90], [160, 125]]); // like "ш"
+  assert.equal(g.findScratchTargets(letter, earlier).hit, null);
 });
 
 test("a zig-zag on empty paper stays ink (e.g. a handwritten letter)", () => {

@@ -73,3 +73,14 @@ test("groupLines keeps an i-dot and a descender with their line", () => {
 test("groupLines on nothing is empty", () => {
   assert.deepEqual(c.groupLines([]), []);
 });
+
+test("cer counts edits over the reference length and can ignore case", () => {
+  assert.equal(c.cer("Hallo", "Hallo"), 0);
+  assert.equal(c.cer("Hallo", "Kallo"), 0.2);
+  assert.equal(c.cer("Hallo", "hallo"), 0.2);
+  assert.equal(c.cer("Hallo", "hallo", true), 0);
+  assert.equal(c.cer("привет мир", "привет  мир"), 0, "whitespace is normalised");
+  assert.equal(c.cer("", ""), 0);
+  assert.equal(c.cer("", "x"), 1);
+  assert.equal(c.cer("abcd", ""), 1);
+});
