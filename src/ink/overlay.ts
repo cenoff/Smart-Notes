@@ -1,25 +1,39 @@
 import { fmt, type Logger } from "../log";
+import { HoldDetector, STRIDE, analyzeShape, dumpStroke, findScratchTargets, shapeToStroke } from "./gestures";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 interface Stroke {
-  id: number;
+  pts: number[];
   path: SVGPathElement;
-  d: string;
-  points: number;
-  t0: number;
 }
 
+interface LiveStroke extends Stroke {
+  id: number;
+  t0: number;
+  hold: HoldDetector;
+  snapped: boolean;
+  /** Time origin of the pen (PointerEvent.timeStamp). */
+  origin: number;
+}
+
+const pathData = (pts: number[]): string => {
+  let d = "";
+  for (let i = 0; i < pts.length; i += STRIDE) d += `${i ? "L" : "M"}${pts[i]!.toFixed(1)} ${pts[i + 1]!.toFixed(1)}`;
+  return d;
+};
+
 /**
- * Experiment: a non-editable transparent surface laid over the whole note, so the pen
- * never lands on contenteditable text (the thing Scribble hooks into). A finger still
- * scrolls natively because the overlay lives inside the scroller.
+ * A non-editable transparent surface laid over the whole note, so the pen never lands on
+ * contenteditable text (the thing Scribble hooks into). A finger still scrolls natively because
+ * the overlay lives inside the scroller. Supports the same scratch-out and hold-to-snap gestures
+ * as ink blocks.
  */
 export class InkOverlay {
   private readonly el: HTMLElement;
   private readonly svg: SVGSVGElement;
-  private stroke: Stroke | null = null;
-  private strokes = 0;
+  private readonly strokes: Stroke[] = [];
+  private live: LiveStroke | null = null;
 
   constructor(
     private readonly host: HTMLElement,
@@ -38,6 +52,7 @@ export class InkOverlay {
   }
 
   destroy(): void {
+    this.live?.hold.stop();
     this.el.remove();
   }
 
@@ -47,47 +62,90 @@ export class InkOverlay {
     this.el.style.height = `${this.host.scrollHeight}px`;
   }
 
-  private point(e: PointerEvent, rect: DOMRect): string {
-    return `${(e.clientX - rect.left).toFixed(2)} ${(e.clientY - rect.top).toFixed(2)}`;
-  }
-
   private onDown(e: PointerEvent): void {
     if (e.pointerType !== "pen") return;
-    if (this.stroke) this.finish("superseded by next pen-down");
+    if (this.live) this.finish("superseded by next pen-down");
     this.fit();
     this.el.setPointerCapture(e.pointerId);
+
     const path = document.createElementNS(SVG_NS, "path");
     path.addClass("ink-overlay-path");
     this.svg.append(path);
-    const d = `M ${this.point(e, this.el.getBoundingClientRect())}`;
-    path.setAttribute("d", d);
-    this.stroke = { id: e.pointerId, path, d, points: 1, t0: performance.now() };
+    const live: LiveStroke = {
+      id: e.pointerId,
+      pts: [],
+      path,
+      t0: performance.now(),
+      origin: e.timeStamp,
+      snapped: false,
+      hold: new HoldDetector(() => this.snapToShape(live)),
+    };
+    this.live = live;
+    this.addPoint(live, e, this.el.getBoundingClientRect());
   }
 
   private onMove(e: PointerEvent): void {
-    const s = this.stroke;
+    const s = this.live;
     if (!s || e.pointerId !== s.id) return;
     const rect = this.el.getBoundingClientRect();
     const batch = e.getCoalescedEvents?.() ?? [];
-    for (const p of batch.length ? batch : [e]) {
-      s.d += ` L ${this.point(p, rect)}`;
-      s.points++;
-    }
-    s.path.setAttribute("d", s.d);
+    for (const p of batch.length ? batch : [e]) this.addPoint(s, p, rect);
+  }
+
+  private addPoint(s: LiveStroke, p: PointerEvent, rect: DOMRect): void {
+    if (s.snapped) return;
+    s.pts.push(p.clientX - rect.left, p.clientY - rect.top, 0.5, p.timeStamp - s.origin);
+    s.path.setAttribute("d", pathData(s.pts));
+    s.hold.move(p.clientX, p.clientY);
   }
 
   private onEnd(e: PointerEvent): void {
-    if (this.stroke && e.pointerId === this.stroke.id) this.finish("up");
+    if (this.live && e.pointerId === this.live.id) this.finish("up");
+  }
+
+  /** Pen rested after drawing: replace the stroke with the shape it was aiming for. */
+  private snapToShape(s: LiveStroke): void {
+    if (this.live !== s || s.snapped) return;
+    const { shape, report } = analyzeShape(s.pts);
+    this.log.write(`STROKE ${dumpStroke(s.pts)}`);
+    if (!shape) {
+      this.log.write(`HOLD: no shape (${s.pts.length / STRIDE} pts) ${report}`);
+      return;
+    }
+    s.pts = shapeToStroke(shape, s.pts);
+    s.snapped = true;
+    s.path.setAttribute("d", pathData(s.pts));
+    this.log.write(`QUICKSHAPE ${shape.kind} (${shape.detail}) ${report}`);
   }
 
   private finish(why: string): void {
-    const s = this.stroke;
+    const s = this.live;
     if (!s) return;
-    this.stroke = null;
-    this.strokes++;
+    this.live = null;
+    s.hold.stop();
+    if (!s.pts.length) {
+      s.path.remove();
+      return;
+    }
+
+    if (!s.snapped) {
+      const { metrics, hit } = findScratchTargets(
+        s.pts,
+        this.strokes.map((x) => x.pts),
+      );
+      if (hit) {
+        for (const index of [...hit].sort((a, b) => b - a)) this.strokes.splice(index, 1)[0]!.path.remove();
+        s.path.remove();
+        this.log.write(
+          `SCRATCH erased ${hit.length} overlay stroke(s) (turns=${metrics.turns} len/diag=${fmt(metrics.ratio)})`,
+        );
+        return;
+      }
+    }
+    this.strokes.push({ pts: s.pts, path: s.path });
     this.log.write(
-      `OVERLAY stroke #${this.strokes} points=${s.points} ${fmt(performance.now() - s.t0, 0)}ms (${why}) ` +
-        `size=${this.el.style.width}x${this.el.style.height}`,
+      `OVERLAY stroke #${this.strokes.length} points=${s.pts.length / STRIDE} ${fmt(performance.now() - s.t0, 0)}ms ` +
+        `(${why})${s.snapped ? " [shape]" : ""}`,
     );
   }
 }

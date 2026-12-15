@@ -109,6 +109,117 @@ test("a circle is never mistaken for a rectangle and a square never for an ellip
   }
 });
 
+/** Closed polygon starting mid-edge, then a curled pen tip at the end (what the iPad log showed). */
+function withHook(corners, hook) {
+  const [start, ...rest] = corners;
+  const mid = [(start[0] + rest[0][0]) / 2, (start[1] + rest[0][1]) / 2];
+  const path = [mid, ...rest, start, mid];
+  return stroke([...path, ...hook], { jitter: 3.5 });
+}
+
+test("triangle with a curled pen tip is still a triangle, not a quad", () => {
+  const tri = [[300, 100], [480, 380], [120, 390]];
+  const s = withHook(tri, [[318, 134], [330, 150], [324, 170]]);
+  const r = g.analyzeShape(s);
+  assert.equal(r.shape?.kind, "triangle", r.report);
+});
+
+test("big wobbly square with a curled pen tip snaps to a square", () => {
+  const sq = [[100, 100], [420, 108], [410, 430], [96, 420]];
+  const s = withHook(sq, [[110, 108], [128, 112], [132, 132]]);
+  const r = g.analyzeShape(s);
+  assert.equal(r.shape?.kind, "rect", r.report);
+});
+
+test("a skewed square (corners 80/100 degrees) still becomes a rect", () => {
+  const skew = [[100, 100], [380, 100], [410, 340], [130, 340]];
+  const r = g.analyzeShape(stroke([...skew, skew[0]], { jitter: 4 }));
+  assert.equal(r.shape?.kind, "rect", r.report);
+});
+
+test("rectangles of different proportions all snap", () => {
+  for (const [w, h] of [[300, 120], [140, 360], [220, 200], [500, 260]]) {
+    const pts = [[100, 100], [100 + w, 103], [98 + w, 100 + h], [102, 98 + h], [101, 99]];
+    const r = g.analyzeShape(stroke(pts, { jitter: 3 }));
+    assert.equal(r.shape?.kind, "rect", `${w}x${h}: ${r.report}`);
+  }
+});
+
+test("HoldDetector fires after the pen rests and not while it moves", async () => {
+  let fired = 0;
+  const hold = new g.HoldDetector(() => fired++);
+  hold.move(0, 0);
+  hold.move(40, 0);
+  hold.move(80, 0);
+  await new Promise((r) => setTimeout(r, g.HOLD_MS / 2));
+  hold.move(81, 1); // within jitter: does not re-arm the timer
+  await new Promise((r) => setTimeout(r, g.HOLD_MS / 2 + 60));
+  assert.equal(fired, 1);
+  hold.move(200, 200);
+  hold.stop();
+  await new Promise((r) => setTimeout(r, g.HOLD_MS + 60));
+  assert.equal(fired, 1, "stop() cancels a pending hold");
+});
+
+/** Hand-like polygon: bowed edges, jitter, random start corner, overshoot and a curled pen tip. */
+function handPolygon(corners, { bow, hook, startAt }) {
+  const pts = [];
+  const order = [...corners.slice(startAt), ...corners.slice(0, startAt)];
+  for (let e = 0; e < order.length; e++) {
+    const [x0, y0] = order[e];
+    const [x1, y1] = order[(e + 1) % order.length];
+    const L = Math.hypot(x1 - x0, y1 - y0);
+    const nx = -(y1 - y0) / L;
+    const ny = (x1 - x0) / L;
+    const b = bow * L * (rand() > 0 ? 1 : -1) * (0.5 + Math.abs(rand()));
+    const steps = Math.round(L / 2);
+    for (let k = 0; k < steps; k++) {
+      const t = k / steps;
+      const off = b * Math.sin(Math.PI * t);
+      pts.push([x0 + (x1 - x0) * t + nx * off + rand() * 3.5, y0 + (y1 - y0) * t + ny * off + rand() * 3.5]);
+    }
+  }
+  const [sx, sy] = order[0];
+  pts.push([sx + 14, sy + 10]);
+  if (hook) {
+    const [ex, ey] = pts[pts.length - 1];
+    pts.push([ex + 18, ey + 22], [ex + 10, ey + 44], [ex - 14, ey + 52]);
+  }
+  const out = [];
+  pts.forEach(([x, y], i) => out.push(x, y, 0.5, i * 8));
+  return out;
+}
+
+test("sloppy hand-drawn squares, rectangles and triangles snap to the right shape", () => {
+  const shapes = {
+    rect: [[[100, 100], [400, 100], [400, 400], [100, 400]], [[100, 100], [560, 100], [560, 330], [100, 330]], [[200, 100], [420, 160], [360, 380], [140, 320]]],
+    triangle: [[[300, 100], [520, 420], [90, 430]], [[100, 400], [300, 110], [520, 380]]],
+  };
+  let checked = 0;
+  for (const [kind, list] of Object.entries(shapes)) {
+    for (const corners of list) {
+      for (const hook of [false, true]) {
+        for (let startAt = 0; startAt < corners.length; startAt++) {
+          for (const bow of [0.04, 0.09]) {
+            const r = g.analyzeShape(handPolygon(corners, { bow, hook, startAt }));
+            assert.equal(r.shape?.kind, kind, `${kind} hook=${hook} start=${startAt} bow=${bow}: ${r.report}`);
+            checked++;
+          }
+        }
+      }
+    }
+  }
+  assert.ok(checked >= 60);
+});
+
+test("dumpStroke is a compact, replayable point list", () => {
+  const s = stroke([[0, 0], [300, 0], [300, 300]]);
+  const dump = g.dumpStroke(s);
+  const points = dump.split(" ").map((p) => p.split(",").map(Number));
+  assert.ok(points.length >= 40 && points.length <= 70, `points=${points.length}`);
+  assert.ok(points.every((p) => p.length === 2 && p.every(Number.isFinite)));
+});
+
 test("an open arc stays as drawn", () => {
   const s = stroke(arc(200, 200, 80, 80, 0, 0.4, Math.PI * 1.5));
   assert.equal(g.recognizeShape(s), null);

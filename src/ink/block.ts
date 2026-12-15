@@ -1,11 +1,11 @@
 import type { InputArbiter } from "../input/arbiter";
 import { fmt, type Logger } from "../log";
 import {
-  HOLD_JITTER_PX,
-  HOLD_MS,
+  HoldDetector,
   STRIDE,
   findScratchTargets,
   analyzeShape,
+  dumpStroke,
   shapeToStroke,
 } from "./gestures";
 
@@ -27,9 +27,8 @@ interface InkGesture {
   id: number;
   t0: number;
   pts: number[];
-  /** Last point that moved beyond the jitter radius; QuickShape fires when the pen rests here. */
-  anchor: { x: number; y: number };
-  holdTimer: number;
+  /** Fires QuickShape when the pen rests. */
+  hold: HoldDetector;
   snapped: boolean;
 }
 
@@ -138,7 +137,7 @@ export class InkBlock {
   }
 
   destroy(): void {
-    if (this.gesture?.kind === "ink") window.clearTimeout(this.gesture.holdTimer);
+    if (this.gesture?.kind === "ink") this.gesture.hold.stop();
     this.offPenDown();
     this.el.remove();
   }
@@ -224,7 +223,7 @@ export class InkBlock {
     const g = this.gesture;
     if (g?.kind !== "ink") return;
     this.gesture = null;
-    window.clearTimeout(g.holdTimer);
+    g.hold.stop();
     if (!g.pts.length) return;
 
     if (!g.snapped) {
@@ -250,6 +249,8 @@ export class InkBlock {
   private snapToShape(g: InkGesture): void {
     if (this.gesture !== g || g.snapped) return;
     const { shape, report } = analyzeShape(g.pts);
+    // Raw stroke for offline replay: paste it back and the recognizer can be tuned on real handwriting.
+    this.log.write(`STROKE ${dumpStroke(g.pts)}`);
     if (!shape) {
       this.log.write(`HOLD: no shape (${g.pts.length / STRIDE} pts) ${report}`);
       return;
@@ -275,8 +276,7 @@ export class InkBlock {
       id: e.pointerId,
       t0: e.timeStamp,
       pts: [],
-      anchor: { x: e.clientX, y: e.clientY },
-      holdTimer: 0,
+      hold: new HoldDetector(() => this.snapToShape(g)),
       snapped: false,
     };
     this.gesture = g;
@@ -285,11 +285,7 @@ export class InkBlock {
 
   private addPoint(g: InkGesture, p: PointerEvent, rect: DOMRect): void {
     if (g.snapped) return;
-    if (Math.hypot(p.clientX - g.anchor.x, p.clientY - g.anchor.y) > HOLD_JITTER_PX || !g.pts.length) {
-      g.anchor = { x: p.clientX, y: p.clientY };
-      window.clearTimeout(g.holdTimer);
-      g.holdTimer = window.setTimeout(() => this.snapToShape(g), HOLD_MS);
-    }
+    g.hold.move(p.clientX, p.clientY);
     const x = p.clientX - rect.left;
     const y = p.clientY - rect.top;
     const pressure = this.arbiter.pressure();
