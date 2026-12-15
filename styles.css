@@ -151,3 +151,13 @@
   flex: 1 1 160px;
   min-width: 120px;
 }
+
+.ink-recog-prompt {
+  align-items: center;
+}
+.ink-recog-prompt-text {
+  flex: 1 1 auto;
+  font-size: 18px;
+  user-select: text;
+  -webkit-user-select: text;
+}

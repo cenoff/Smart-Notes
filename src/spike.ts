@@ -10,6 +10,7 @@ import { GUARD_MODES, InputArbiter, PALM_GRACE_MS, PALM_RADIUS_PX } from "./inpu
 import { dumpStroke } from "./ink/gestures";
 import { InkLayer } from "./ink/layer";
 import { Logger } from "./log";
+import { BENCHMARK_LINES } from "./recog/benchmark";
 import { cer, groupLines } from "./recog/ctc";
 import { MODELS, Recognizer } from "./recog/engine";
 import { PEN_VARIANTS, renderLine } from "./recog/render";
@@ -84,7 +85,34 @@ export class PenSpike {
     select.createEl("option", { text: "Все модели подряд", value: "all" });
     const expected = recogBar.createEl("input", { type: "text", placeholder: "эталон: что написано (строки через /)" });
     expected.addClass("ink-recog-expected");
+    const copyBtn = recogBar.createEl("button", { text: "Списывание" });
     const recogBtn = recogBar.createEl("button", { text: "Recognize" });
+
+    // Copy-by-hand prompt: shows one line at a time and fills in the expected text for the whole set.
+    const promptRow = panel.createDiv({ cls: "ink-spike-bar ink-recog-prompt" });
+    promptRow.hide();
+    const prevBtn = promptRow.createEl("button", { text: "◀" });
+    const promptText = promptRow.createSpan({ cls: "ink-recog-prompt-text" });
+    const nextBtn = promptRow.createEl("button", { text: "▶" });
+    let promptIndex = 0;
+    const showPrompt = (): void => {
+      promptText.setText(`${promptIndex + 1}/${BENCHMARK_LINES.length}  ${BENCHMARK_LINES[promptIndex]!.text}`);
+    };
+    prevBtn.onclick = () => {
+      promptIndex = (promptIndex + BENCHMARK_LINES.length - 1) % BENCHMARK_LINES.length;
+      showPrompt();
+    };
+    nextBtn.onclick = () => {
+      promptIndex = (promptIndex + 1) % BENCHMARK_LINES.length;
+      showPrompt();
+    };
+    copyBtn.onclick = () => {
+      promptIndex = 0;
+      expected.value = BENCHMARK_LINES.map((l) => l.text).join(" / ");
+      promptRow.show();
+      showPrompt();
+      this.logger.write(`BENCHMARK: ${BENCHMARK_LINES.length} lines to copy; expected text filled in`);
+    };
     recogBtn.onclick = () => {
       if (this.recognizing) return;
       this.recognizing = true;
@@ -140,6 +168,8 @@ export class PenSpike {
         await this.recognizer.use(spec);
         const out = results.createDiv({ cls: "ink-recog-model" });
         out.createDiv({ text: spec.label, cls: "ink-recog-name" });
+        const joined: string[][] = PEN_VARIANTS.map(() => []);
+        const bestTexts: string[] = [];
         for (const [i, v] of variants.entries()) {
           let best: { text: string; confidence: number; px: number; ms: number } | null = null;
           const all: string[] = [];
@@ -148,11 +178,22 @@ export class PenSpike {
             const px = PEN_VARIANTS[k]!;
             const err = haveTruth ? ` cer=${cer(expected[i]!, r.text, true).toFixed(2)}` : "";
             all.push(`pen${px}: ${JSON.stringify(r.text)} conf=${r.confidence.toFixed(3)}${err}`);
+            joined[k]!.push(r.text);
             if (!best || r.confidence > best.confidence) best = { text: r.text, confidence: r.confidence, px, ms: r.ms };
           }
           out.createDiv({ text: best!.text || "(пусто)", cls: "ink-recog-text" });
+          bestTexts.push(best!.text);
           this.logger.write(
             `RECOG ${spec.id} line ${i + 1}/${variants.length} width=${v[1]!.width}px ${Math.round(best!.ms)}ms | ${all.join(" | ")}`,
+          );
+        }
+        if (expected.length) {
+          // Whole-text error rate does not depend on lines being split the same way as the expected text.
+          const truth = expected.join(" ");
+          const perPen = PEN_VARIANTS.map((px, k) => `pen${px}=${cer(truth, joined[k]!.join(" "), true).toFixed(3)}`);
+          this.logger.write(
+            `TOTAL ${spec.id} cer(best-conf)=${cer(truth, bestTexts.join(" "), true).toFixed(3)} ${perPen.join(" ")} ` +
+              `[${lineStrokes.length} lines read, ${expected.length} expected]`,
           );
         }
       } catch (err) {
