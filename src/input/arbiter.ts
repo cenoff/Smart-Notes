@@ -21,8 +21,9 @@ const SCRIBBLE_WINDOW_MS = 7000;
  * off:          nothing.
  * touch:        cancel the stylus touchstart over the note.
  * cancel-input: touch + cancel every beforeinput shortly after the pen lifts.
- * freeze:       cancel-input + blur the editor and make every contenteditable read-only
- *               until a finger taps or the pen has been idle for FREEZE_HOLD_MS.
+ * freeze:       cancel-input + blur the editor and mark every contenteditable `inert`
+ *               (no hit-testing, no focus, no Scribble target) until a finger taps or the
+ *               pen has been idle for FREEZE_HOLD_MS. Ink mode holds it until switched off.
  */
 export type GuardMode = "off" | "touch" | "cancel-input" | "freeze";
 export const GUARD_MODES: readonly GuardMode[] = ["off", "touch", "cancel-input", "freeze"];
@@ -88,7 +89,8 @@ export class InputArbiter {
   private stroke: PenStroke | null = null;
   private lastPenUp = -Infinity;
   private lastPenEvent = -Infinity;
-  private readonly frozen = new Map<HTMLElement, string | null>();
+  private readonly frozen = new Set<HTMLElement>();
+  private held = false;
   private thawTimer = 0;
   private lastKeydown = -Infinity;
   private latestForce = NaN;
@@ -123,6 +125,7 @@ export class InputArbiter {
   }
 
   destroy(): void {
+    this.held = false;
     this.thaw("destroy");
   }
 
@@ -165,25 +168,32 @@ export class InputArbiter {
 
   // ---------- freeze (Scribble experiment) ----------
 
-  /** Blur whatever is focused and make every contenteditable read-only, so Scribble has no target. */
+  /** While held, editors stay frozen until released (ink mode). */
+  hold(on: boolean): void {
+    this.held = on;
+    if (on) this.freeze();
+    else this.thaw("ink mode off");
+  }
+
+  /** Blur whatever is focused and make every contenteditable inert, so Scribble has no target. */
   private freeze(): void {
     window.clearTimeout(this.thawTimer);
     const active = document.activeElement;
     let locked = 0;
     for (const el of document.querySelectorAll<HTMLElement>('[contenteditable]:not([contenteditable="false"])')) {
-      if (this.frozen.has(el)) continue;
-      this.frozen.set(el, el.getAttribute("contenteditable"));
-      el.setAttribute("contenteditable", "false");
+      if (this.frozen.has(el) || inInk(el)) continue;
+      this.frozen.add(el);
+      el.setAttribute("inert", "");
       locked++;
     }
     if (active instanceof HTMLElement && active !== document.body) active.blur();
-    if (locked) this.log.write(`FREEZE locked=${locked} blurred=${describe(active)}`);
+    if (locked) this.log.write(`FREEZE inert=${locked} blurred=${describe(active)}`);
   }
 
   private thaw(why: string): void {
     window.clearTimeout(this.thawTimer);
     if (!this.frozen.size) return;
-    for (const [el, value] of this.frozen) el.setAttribute("contenteditable", value ?? "true");
+    for (const el of this.frozen) el.removeAttribute("inert");
     this.log.write(`thaw ${this.frozen.size} editable(s) (${why})`);
     this.frozen.clear();
   }
@@ -196,7 +206,7 @@ export class InputArbiter {
       this.lastPenEvent = now;
       this.latestForce = NaN;
       window.clearTimeout(this.thawTimer);
-      if (this.guard === "freeze") this.freeze();
+      if (this.guard === "freeze" || this.held) this.freeze();
       this.stroke = {
         t0: now,
         moves: 0,
@@ -262,7 +272,7 @@ export class InputArbiter {
       this.penId = null;
       this.stroke = null;
       this.lastPenUp = now;
-      if (this.frozen.size) this.thawTimer = window.setTimeout(() => this.thaw("pen idle"), FREEZE_HOLD_MS);
+      if (this.frozen.size && !this.held) this.thawTimer = window.setTimeout(() => this.thaw("pen idle"), FREEZE_HOLD_MS);
       return;
     }
 
@@ -277,7 +287,7 @@ export class InputArbiter {
         `size=${f.size} concurrent=${f.concurrent} ${palm ? `PALM(${f.palm})` : tap ? "TAP" : "finger"}`,
     );
     if (tap) {
-      this.thaw("finger tap");
+      if (!this.held) this.thaw("finger tap");
       for (const handler of this.tapHandlers) handler(e);
     }
   }
@@ -335,7 +345,7 @@ export class InputArbiter {
     const sinceKey = now - this.lastKeydown;
     // Aggressive on purpose: keyboard heuristics proved unreliable (Scribble emits odd keydowns),
     // and nobody types on the iPad's own keyboard seconds after a Pencil stroke in this spike.
-    const filtering = this.guard === "cancel-input" || this.guard === "freeze";
+    const filtering = this.guard === "cancel-input" || this.guard === "freeze" || this.held;
     const cancel = filtering && sincePen < SCRIBBLE_WINDOW_MS && e.cancelable;
     if (cancel) e.preventDefault();
     this.log.write(

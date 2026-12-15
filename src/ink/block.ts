@@ -105,6 +105,9 @@ export class InkBlock {
     this.el.addEventListener("pointermove", (e) => this.onMove(e));
     this.el.addEventListener("pointerup", (e) => this.onEnd(e, false));
     this.el.addEventListener("pointercancel", (e) => this.onEnd(e, true));
+    this.el.addEventListener("lostpointercapture", (e) => {
+      if (this.gesture?.kind === "ink" && e.pointerId === this.gesture.id) this.finishInk("lostcapture");
+    });
     this.offPenDown = arbiter.onPenDown(() => this.abortFinger("pen down"));
   }
 
@@ -161,6 +164,8 @@ export class InkBlock {
 
   private onDown(e: PointerEvent): void {
     if (e.pointerType === "pen") {
+      // One pen only: a new pen-down means any earlier stroke is over, even if its pointerup never reached us.
+      if (this.gesture?.kind === "ink") this.finishInk("superseded by next pen-down");
       const corner = cornerOf(e.target);
       if (corner && this.selected) this.beginTransform(e, "resize", corner);
       else this.beginInk(e);
@@ -193,19 +198,34 @@ export class InkBlock {
   private onEnd(e: PointerEvent, cancelled: boolean): void {
     const g = this.gesture;
     if (!g || e.pointerId !== g.id) return;
-    this.gesture = null;
     if (g.kind === "ink") {
-      if (g.pts.length) this.strokes.push(g.pts);
+      this.finishInk(cancelled ? "pointercancel" : "up");
       return;
     }
+    this.gesture = null;
     this.finishTransform(g, cancelled ? "pointercancel" : null);
   }
 
   // ---------- ink ----------
 
+  private finishInk(why: string): void {
+    const g = this.gesture;
+    if (g?.kind !== "ink") return;
+    this.gesture = null;
+    if (g.pts.length) this.strokes.push(g.pts);
+    this.log.write(`INK block#${this.id} stroke #${this.strokes.length} points=${g.pts.length / STRIDE} (${why})`);
+  }
+
   private beginInk(e: PointerEvent): void {
-    if (this.gesture) return;
-    this.el.setPointerCapture(e.pointerId);
+    if (this.gesture) {
+      this.log.write(`INK refused: ${this.gesture.kind} gesture still active (id=${this.gesture.id})`);
+      return;
+    }
+    try {
+      this.el.setPointerCapture(e.pointerId);
+    } catch (err) {
+      this.log.write(`INK setPointerCapture failed: ${String(err)}`);
+    }
     const g: InkGesture = { kind: "ink", id: e.pointerId, t0: e.timeStamp, pts: [] };
     this.gesture = g;
     this.addPoint(g, e, this.canvas.getBoundingClientRect());

@@ -52,7 +52,8 @@ export class InkOverlay {
   }
 
   private onDown(e: PointerEvent): void {
-    if (e.pointerType !== "pen" || this.stroke) return;
+    if (e.pointerType !== "pen") return;
+    if (this.stroke) this.finish("superseded by next pen-down");
     this.fit();
     this.el.setPointerCapture(e.pointerId);
     const path = document.createElementNS(SVG_NS, "path");
@@ -76,12 +77,16 @@ export class InkOverlay {
   }
 
   private onEnd(e: PointerEvent): void {
+    if (this.stroke && e.pointerId === this.stroke.id) this.finish("up");
+  }
+
+  private finish(why: string): void {
     const s = this.stroke;
-    if (!s || e.pointerId !== s.id) return;
+    if (!s) return;
     this.stroke = null;
     this.strokes++;
     this.log.write(
-      `OVERLAY stroke #${this.strokes} points=${s.points} ${fmt(performance.now() - s.t0, 0)}ms ` +
+      `OVERLAY stroke #${this.strokes} points=${s.points} ${fmt(performance.now() - s.t0, 0)}ms (${why}) ` +
         `size=${this.el.style.width}x${this.el.style.height}`,
     );
   }

@@ -68,6 +68,7 @@ export class InkLayer {
     if (this.overlay) {
       this.overlay.destroy();
       this.overlay = null;
+      this.arbiter.hold(false);
       this.log.write("ink mode OFF");
       return false;
     }
@@ -78,7 +79,8 @@ export class InkLayer {
     }
     if (host !== this.host) this.rebind(host);
     this.overlay = new InkOverlay(host, this.log);
-    this.log.write("ink mode ON (pen writes on a non-editable overlay; finger scrolls)");
+    this.arbiter.hold(true);
+    this.log.write("ink mode ON (editors inert, pen writes on the overlay; finger scrolls)");
     return true;
   }
 
@@ -92,6 +94,7 @@ export class InkLayer {
   }
 
   destroy(): void {
+    this.arbiter.hold(false);
     this.offTap();
     this.rebind(null);
   }
