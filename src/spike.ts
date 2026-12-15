@@ -6,7 +6,7 @@
  * Everything lands in the on-screen log; "Copy log" exports the whole thing.
  */
 import { Notice, type App } from "obsidian";
-import { GUARD_MODES, InputArbiter, PALM_GRACE_MS, PALM_RADIUS_PX } from "./input/arbiter";
+import { GUARD_MODES, InputArbiter, BIG_TOUCH_RADIUS_PX, PALM_GRACE_MS } from "./input/arbiter";
 import { InkLayer } from "./ink/layer";
 import { Logger } from "./log";
 
@@ -28,13 +28,14 @@ export class PenSpike {
     this.logger.write(
       `ready. coalesced=${typeof PointerEvent.prototype.getCoalescedEvents === "function"} ` +
         `maxTouch=${navigator.maxTouchPoints} dpr=${window.devicePixelRatio} ` +
-        `palmRadius=${PALM_RADIUS_PX}px palmGrace=${PALM_GRACE_MS}ms`,
+        `bigTouchRadius=${BIG_TOUCH_RADIUS_PX}px(log only) palmGrace=${PALM_GRACE_MS}ms build=0.0.4`,
     );
   }
 
   destroy(): void {
     this.abort.abort();
     this.layer.destroy();
+    this.arbiter.destroy();
     this.logger.destroy();
     this.panel.remove();
   }

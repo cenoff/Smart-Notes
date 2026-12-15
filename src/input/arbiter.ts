@@ -1,17 +1,24 @@
 import { fmt, type Logger } from "../log";
 
-/** A direct touch with a contact radius above this (CSS px) is a palm. Calibrate from the log. */
-export const PALM_RADIUS_PX = 24;
+/**
+ * Contact radius (CSS px) above which a direct touch is *reported* as big in the log.
+ * It never blocks: a finger on iPad can already read ~20-30, so this needs real data first.
+ */
+export const BIG_TOUCH_RADIUS_PX = 24;
 /** Direct touches this soon after the pen lifts are the resting hand, not a finger. */
 export const PALM_GRACE_MS = 400;
+/** A pen that has been silent this long while "down" lost its pointerup; reset it. */
+const PEN_STALE_MS = 1200;
+/** How long the editor stays locked after the pen lifts in "lock-edit" mode. */
+const UNLOCK_DELAY_MS = 1500;
 
 const TAP_MAX_TRAVEL_PX = 10;
 const TAP_MAX_MS = 350;
 const KEYBOARD_WINDOW_MS = 250;
 const SCRIBBLE_WINDOW_MS = 2000;
 
-export type GuardMode = "off" | "touch" | "touch+input";
-export const GUARD_MODES: readonly GuardMode[] = ["off", "touch", "touch+input"];
+export type GuardMode = "off" | "touch" | "touch+input" | "lock-edit";
+export const GUARD_MODES: readonly GuardMode[] = ["off", "touch", "touch+input", "lock-edit"];
 
 /** WebKit-only extras on Touch. */
 type WebKitTouch = Touch & { touchType?: string; altitudeAngle?: number; azimuthAngle?: number };
@@ -68,6 +75,10 @@ export class InputArbiter {
   private penId: number | null = null;
   private stroke: PenStroke | null = null;
   private lastPenUp = -Infinity;
+  private lastPenEvent = -Infinity;
+  private lockedEl: HTMLElement | null = null;
+  private lockedValue: string | null = null;
+  private unlockTimer = 0;
   private lastKeydown = -Infinity;
   private latestForce = NaN;
   private forceScale = 1;
@@ -100,6 +111,10 @@ export class InputArbiter {
     listen("contextmenu", (e) => this.suppressInInk(e, "contextmenu"), false);
   }
 
+  destroy(): void {
+    this.unlock();
+  }
+
   onPenDown(fn: () => void): () => void {
     this.penDownHandlers.add(fn);
     return () => this.penDownHandlers.delete(fn);
@@ -123,11 +138,38 @@ export class InputArbiter {
 
   // ---------- pointer events ----------
 
-  private palmReason(radius: number, now: number): string | null {
+  /** Why a finger-type touch counts as the resting hand right now, or null if it is a real finger. */
+  private palmReason(now: number): string | null {
+    if (this.penDown && now - this.lastPenEvent > PEN_STALE_MS) {
+      this.log.write(`pen state stale (${fmt(now - this.lastPenEvent, 0)}ms silent), reset`);
+      this.penDown = false;
+      this.penId = null;
+      this.stroke = null;
+    }
     if (this.penDown) return "pen-down";
     if (now - this.lastPenUp < PALM_GRACE_MS) return "after-pen";
-    if (radius > PALM_RADIUS_PX) return `radius>${PALM_RADIUS_PX}`;
     return null;
+  }
+
+  // ---------- editor lock (Scribble experiment) ----------
+
+  private lock(el: HTMLElement): void {
+    window.clearTimeout(this.unlockTimer);
+    if (this.lockedEl === el) return;
+    this.unlock();
+    this.lockedEl = el;
+    this.lockedValue = el.getAttribute("contenteditable");
+    el.setAttribute("contenteditable", "false");
+    this.log.write("editor LOCKED (contenteditable=false)");
+  }
+
+  private unlock(): void {
+    window.clearTimeout(this.unlockTimer);
+    const el = this.lockedEl;
+    if (!el) return;
+    el.setAttribute("contenteditable", this.lockedValue ?? "true");
+    this.lockedEl = null;
+    this.log.write("editor unlocked");
   }
 
   private onPointerDown(e: PointerEvent): void {
@@ -135,7 +177,10 @@ export class InputArbiter {
     if (e.pointerType === "pen") {
       this.penDown = true;
       this.penId = e.pointerId;
+      this.lastPenEvent = now;
       this.latestForce = NaN;
+      const content = asElement(e.target)?.closest<HTMLElement>(".cm-content");
+      if (this.guard === "lock-edit" && content) this.lock(content);
       this.stroke = {
         t0: now,
         moves: 0,
@@ -153,7 +198,7 @@ export class InputArbiter {
     }
 
     const radius = Math.max(e.width, e.height) / 2;
-    const palm = this.palmReason(radius, now);
+    const palm = this.palmReason(now);
     if (palm) this.palmPointers.add(e.pointerId);
     this.fingers.set(e.pointerId, {
       t0: now,
@@ -175,6 +220,7 @@ export class InputArbiter {
 
   private onPointerMove(e: PointerEvent): void {
     if (e.pointerId === this.penId && this.stroke) {
+      this.lastPenEvent = performance.now();
       const batch = e.getCoalescedEvents?.() ?? [];
       const events = batch.length ? batch : [e];
       this.stroke.moves++;
@@ -199,6 +245,7 @@ export class InputArbiter {
       this.penId = null;
       this.stroke = null;
       this.lastPenUp = now;
+      if (this.lockedEl) this.unlockTimer = window.setTimeout(() => this.unlock(), UNLOCK_DELAY_MS);
       return;
     }
 
@@ -227,11 +274,17 @@ export class InputArbiter {
         continue;
       }
       const radius = Math.max(t.radiusX, t.radiusY);
-      const palm = this.palmReason(radius, now);
-      if (!palm) continue;
+      const palm = this.palmReason(now);
+      const onPanel = !!asElement(t.target)?.closest(".ink-spike-panel");
+      // Calibration data: every finger touch, with what it would have been judged.
+      this.log.write(
+        `finger touchstart r=${fmt(radius)}(${t.radiusX.toFixed(0)}x${t.radiusY.toFixed(0)}) ` +
+          `force=${fmt(t.force, 2)} big=${radius > BIG_TOUCH_RADIUS_PX} ` +
+          `${palm ? (onPanel ? `palm(${palm}) but on panel, allowed` : `BLOCKED(${palm})`) : "ok"}`,
+      );
+      if (!palm || onPanel) continue;
       if (e.cancelable) e.preventDefault();
       e.stopPropagation();
-      this.log.write(`PALM touchstart blocked r=${fmt(radius)} force=${fmt(t.force, 2)} reason=${palm}`);
     }
   }
 
