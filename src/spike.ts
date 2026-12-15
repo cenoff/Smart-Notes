@@ -37,7 +37,7 @@ export class PenSpike {
     this.logger.write(
       `ready. coalesced=${typeof PointerEvent.prototype.getCoalescedEvents === "function"} ` +
         `maxTouch=${navigator.maxTouchPoints} dpr=${window.devicePixelRatio} ` +
-        `palmRadius=${PALM_RADIUS_PX}px palmGrace=${PALM_GRACE_MS}ms build=0.0.13`,
+        `palmRadius=${PALM_RADIUS_PX}px palmGrace=${PALM_GRACE_MS}ms build=0.0.14`,
     );
   }
 
@@ -154,14 +154,20 @@ export class PenSpike {
     const groups = groupLines(target.strokes);
     const lineStrokes = groups.map((l) => l.strokes.map((i) => target.strokes[i]!));
     const variants = lineStrokes.map((strokes) => PEN_VARIANTS.map((px) => renderLine(strokes, px)));
-    const expected = expectedRaw
+    const allExpected = expectedRaw
       .split("/")
       .map((t) => t.trim())
       .filter((t) => t.length);
-    const haveTruth = expected.length === lineStrokes.length;
+    // Copying usually stops part-way down the list: compare with as many lines as were written.
+    const expected = allExpected.slice(0, lineStrokes.length);
+    const haveTruth = expected.length > 0 && expected.length === lineStrokes.length;
     this.logger.write(
       `RECOG ${target.label}: ${target.strokes.length} strokes -> ${lineStrokes.length} line(s)` +
-        (expected.length ? (haveTruth ? " (with expected text)" : ` (expected has ${expected.length} lines, ignored)`) : ""),
+        (allExpected.length
+        ? haveTruth
+          ? ` (compared with the first ${expected.length} of ${allExpected.length} expected lines)`
+          : ` (only ${allExpected.length} expected lines for ${lineStrokes.length} written, ignored)`
+        : ""),
     );
     // The raw ink, so a line can be replayed offline against any model or rendering setting.
     lineStrokes.forEach((strokes, i) =>

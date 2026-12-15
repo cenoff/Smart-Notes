@@ -70,6 +70,29 @@ test("groupLines keeps an i-dot and a descender with their line", () => {
   assert.equal(c.groupLines(strokes).length, 1);
 });
 
+// A line of eight letter-sized strokes whose baseline falls `drift` px per px to the right.
+const slanted = (y0, drift, n = 8) =>
+  Array.from({ length: n }, (_, i) => {
+    const x = 50 + i * 70;
+    const y = y0 + drift * x;
+    return S(x, x + 40, y, y + 30);
+  });
+
+test("groupLines follows lines that drift down by more than a line pitch", () => {
+  const strokes = [...slanted(40, 0.1), ...slanted(100, 0.1), ...slanted(160, 0.1)];
+  const lines = c.groupLines(strokes);
+  assert.equal(lines.length, 3);
+  assert.deepEqual(lines.map((l) => l.strokes.length), [8, 8, 8]);
+  assert.deepEqual(lines[1].strokes, [8, 9, 10, 11, 12, 13, 14, 15]);
+});
+
+test("baselineSlope recovers the drift of a tilted line and is zero for a level one", () => {
+  const tilted = slanted(40, 0.08).map((s) => [...s]);
+  assert.ok(Math.abs(c.baselineSlope([...tilted, ...slanted(110, 0.08)]) - 0.08) <= 0.02);
+  assert.ok(Math.abs(c.baselineSlope([...slanted(40, 0), ...slanted(110, 0)])) <= 0.01);
+  assert.equal(c.baselineSlope([]), 0);
+});
+
 test("groupLines on nothing is empty", () => {
   assert.deepEqual(c.groupLines([]), []);
 });

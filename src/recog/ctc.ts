@@ -166,9 +166,59 @@ function boxOf(stroke: readonly number[], index: number): StrokeBox | null {
   return { index, minX, maxX, minY, maxY, cy: (minY + maxY) / 2 };
 }
 
+/** Tilts tried when looking for the writing baseline (dy/dx), about ±17°. */
+const MAX_SLOPE = 0.3;
+const SLOPE_STEP = 0.01;
+const ROW_BIN_PX = 4;
+
 /**
- * Split handwriting into lines: strokes whose vertical centre lies within about one typical stroke
- * height of the line so far belong to it. Lines come out top to bottom, strokes left to right.
+ * Tilt of the writing lines (dy/dx, positive = running down to the right), found like a projection-profile
+ * deskew: the tilt at which the ink piles up into the sharpest rows. A hand resting on the screen writes
+ * lines that drift by a whole line height over one page width, so this has to be undone before lines are
+ * split and before a line is shown to the recogniser.
+ */
+export function baselineSlope(strokes: readonly (readonly number[])[]): number {
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const st of strokes) {
+    for (let i = 0; i + 1 < st.length; i += STRIDE) {
+      xs.push(st[i]!);
+      ys.push(st[i + 1]!);
+    }
+  }
+  const n = xs.length;
+  if (n < 8) return 0;
+  let best = -Infinity;
+  let bestSlope = 0;
+  for (let k = -Math.round(MAX_SLOPE / SLOPE_STEP); k <= Math.round(MAX_SLOPE / SLOPE_STEP); k++) {
+    const slope = k * SLOPE_STEP;
+    let lo = Infinity;
+    let hi = -Infinity;
+    const proj = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      const y = ys[i]! - slope * xs[i]!;
+      proj[i] = y;
+      if (y < lo) lo = y;
+      if (y > hi) hi = y;
+    }
+    const bins = new Float64Array(Math.ceil((hi - lo) / ROW_BIN_PX) + 1);
+    for (let i = 0; i < n; i++) bins[Math.floor((proj[i]! - lo) / ROW_BIN_PX)]!++;
+    let score = 0;
+    for (const c of bins) score += c * c;
+    // Among equally sharp tilts prefer the flatter one.
+    score -= Math.abs(slope) * 0.01 * n;
+    if (score > best) {
+      best = score;
+      bestSlope = slope;
+    }
+  }
+  return bestSlope;
+}
+
+/**
+ * Split handwriting into lines. The page tilt is taken out first; then strokes whose vertical centre lies
+ * within about one typical stroke height of the line so far belong to it. Lines come out top to bottom,
+ * strokes left to right.
  */
 export function groupLines(strokes: readonly (readonly number[])[]): TextLine[] {
   const boxes = strokes.map((s, i) => boxOf(s, i)).filter((b): b is StrokeBox => b !== null);
@@ -177,6 +227,9 @@ export function groupLines(strokes: readonly (readonly number[])[]): TextLine[] 
   const typical = Math.max(18, heights[Math.floor(heights.length / 2)]!);
   const reach = typical * 0.9;
 
+  // Straighten the centres: a line that drifts down to the right is one line, not several.
+  const slope = baselineSlope(strokes);
+  for (const b of boxes) b.cy -= slope * ((b.minX + b.maxX) / 2);
   const sorted = [...boxes].sort((a, b) => a.cy - b.cy);
   const groups: { boxes: StrokeBox[]; meanCy: number }[] = [];
   for (const b of sorted) {

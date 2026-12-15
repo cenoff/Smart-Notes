@@ -1,12 +1,12 @@
-import { REC_HEIGHT, REC_MAX_WIDTH } from "./ctc";
+import { baselineSlope, REC_HEIGHT, REC_MAX_WIDTH } from "./ctc";
 
 const STRIDE = 4;
 /** Ink thickness in the model's 48px-high picture; PP-OCR trained on pen-like strokes of this weight. */
 const PEN_PX = 3.4;
 /** Ink weights tried per line; the surest reading wins. */
-export const PEN_VARIANTS: readonly number[] = [2.4, 3.4, 4.6];
+export const PEN_VARIANTS: readonly number[] = [1.6, 2.4, 3.2];
 /** Share of the line's height kept as white margin above, below and beside the ink. */
-const MARGIN = 0.25;
+const MARGIN = 0.05;
 
 export interface LineImage {
   gray: Float32Array;
@@ -15,8 +15,40 @@ export interface LineImage {
   canvas: HTMLCanvasElement;
 }
 
+/** Rotate the line about its centre so its baseline runs level; the model reads upright text. */
+function levelled(strokes: readonly (readonly number[])[]): readonly (readonly number[])[] {
+  const slope = baselineSlope(strokes);
+  if (slope === 0) return strokes;
+  let sx = 0;
+  let sy = 0;
+  let n = 0;
+  for (const s of strokes) {
+    for (let i = 0; i + 1 < s.length; i += STRIDE) {
+      sx += s[i]!;
+      sy += s[i + 1]!;
+      n++;
+    }
+  }
+  const cx = sx / n;
+  const cy = sy / n;
+  const a = -Math.atan(slope);
+  const cos = Math.cos(a);
+  const sin = Math.sin(a);
+  return strokes.map((s) => {
+    const out = s.slice();
+    for (let i = 0; i + 1 < s.length; i += STRIDE) {
+      const dx = s[i]! - cx;
+      const dy = s[i + 1]! - cy;
+      out[i] = cx + dx * cos - dy * sin;
+      out[i + 1] = cy + dx * sin + dy * cos;
+    }
+    return out;
+  });
+}
+
 /** Draw one line of handwriting black-on-white at the recogniser's input height. */
-export function renderLine(strokes: readonly (readonly number[])[], penPx = PEN_PX): LineImage {
+export function renderLine(rawStrokes: readonly (readonly number[])[], penPx = PEN_PX): LineImage {
+  const strokes = levelled(rawStrokes);
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
