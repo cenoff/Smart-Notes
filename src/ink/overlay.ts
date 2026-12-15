@@ -1,5 +1,5 @@
 import { fmt, type Logger } from "../log";
-import { HoldDetector, STRIDE, analyzeShape, dumpStroke, findScratchTargets, shapeToStroke } from "./gestures";
+import { HoldDetector, LiveScratch, STRIDE, analyzeShape, dumpStroke, findScratchTargets, shapeToStroke } from "./gestures";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -13,6 +13,7 @@ interface LiveStroke extends Stroke {
   t0: number;
   hold: HoldDetector;
   snapped: boolean;
+  scratch: LiveScratch;
   /** Time origin of the pen (PointerEvent.timeStamp). */
   origin: number;
 }
@@ -78,6 +79,7 @@ export class InkOverlay {
       t0: performance.now(),
       origin: e.timeStamp,
       snapped: false,
+      scratch: new LiveScratch(),
       hold: new HoldDetector(() => this.snapToShape(live)),
     };
     this.live = live;
@@ -95,8 +97,20 @@ export class InkOverlay {
   private addPoint(s: LiveStroke, p: PointerEvent, rect: DOMRect): void {
     if (s.snapped) return;
     s.pts.push(p.clientX - rect.left, p.clientY - rect.top, 0.5, p.timeStamp - s.origin);
-    s.path.setAttribute("d", pathData(s.pts));
-    s.hold.move(p.clientX, p.clientY);
+    if (!s.scratch.erasing) {
+      s.path.setAttribute("d", pathData(s.pts));
+      s.hold.move(p.clientX, p.clientY);
+    }
+    const hit = s.scratch.update(
+      s.pts,
+      this.strokes.map((x) => x.pts),
+      p.timeStamp,
+    );
+    if (hit) {
+      for (const index of [...hit].sort((a, b) => b - a)) this.strokes.splice(index, 1)[0]!.path.remove();
+      s.path.remove();
+      this.log.write(`SCRATCH erased ${hit.length} overlay stroke(s) (live, ${fmt(p.timeStamp - s.origin, 0)}ms)`);
+    }
   }
 
   private onEnd(e: PointerEvent): void {
@@ -105,7 +119,7 @@ export class InkOverlay {
 
   /** Pen rested after drawing: replace the stroke with the shape it was aiming for. */
   private snapToShape(s: LiveStroke): void {
-    if (this.live !== s || s.snapped) return;
+    if (this.live !== s || s.snapped || s.scratch.erasing) return;
     const { shape, report } = analyzeShape(s.pts);
     this.log.write(`STROKE ${dumpStroke(s.pts)}`);
     if (!shape) {
@@ -123,7 +137,7 @@ export class InkOverlay {
     if (!s) return;
     this.live = null;
     s.hold.stop();
-    if (!s.pts.length) {
+    if (!s.pts.length || s.scratch.erasing) {
       s.path.remove();
       return;
     }

@@ -12,7 +12,11 @@ export const SCRATCH_MIN_DIAG_PX = 40;
 export const SCRATCH_MIN_LEN_RATIO = 2.5;
 /** A stroke is erased when this share of its points lies under the scratch. */
 export const SCRATCH_COVER = 0.5;
-const SCRATCH_PAD_PX = 8;
+const SCRATCH_PAD_PX = 10;
+/** A stroke the scratch crosses at least this often is erased even if the scratch doesn't cover most of it. */
+export const SCRATCH_MIN_CROSSINGS = 3;
+/** Live erase re-checks the growing stroke at most this often. */
+const SCRATCH_LIVE_INTERVAL_MS = 60;
 
 /** QuickShape: pen held still this long after drawing snaps the stroke to a shape. */
 export const HOLD_MS = 500;
@@ -175,14 +179,60 @@ export function findScratchTargets(
   const x1 = b.maxX + SCRATCH_PAD_PX;
   const y1 = b.maxY + SCRATCH_PAD_PX;
 
+  const S = resample(toPoints(scratch), 4);
   const hit: number[] = [];
   strokes.forEach((stroke, index) => {
     const P = toPoints(stroke);
     if (!P.length) return;
     const inside = P.filter((p) => p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1).length;
-    if (inside / P.length >= SCRATCH_COVER) hit.push(index);
+    if (inside / P.length >= SCRATCH_COVER) {
+      hit.push(index);
+      return;
+    }
+    // Long strokes (a whole cursive word) are rarely covered by the scratch's box; zig-zagging
+    // across them leaves many crossings instead.
+    if (inside >= 2 && crossings(S, resample(P, 4)) >= SCRATCH_MIN_CROSSINGS) hit.push(index);
   });
   return { metrics, hit: hit.length ? hit : null };
+}
+
+function segmentsCross(a: Pt, b: Pt, c: Pt, d: Pt): boolean {
+  const o = (p: Pt, q: Pt, r: Pt): number => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+  return o(a, b, c) * o(a, b, d) < 0 && o(c, d, a) * o(c, d, b) < 0;
+}
+
+/** How many times path `a` crosses path `b` (both resampled). */
+function crossings(a: Pt[], b: Pt[]): number {
+  let count = 0;
+  for (let i = 1; i < a.length; i++) {
+    const lo = Math.min(a[i - 1]!.x, a[i]!.x);
+    const hi = Math.max(a[i - 1]!.x, a[i]!.x);
+    for (let j = 1; j < b.length; j++) {
+      if (Math.max(b[j - 1]!.x, b[j]!.x) < lo || Math.min(b[j - 1]!.x, b[j]!.x) > hi) continue;
+      if (segmentsCross(a[i - 1]!, a[i]!, b[j - 1]!, b[j]!)) count++;
+    }
+  }
+  return count;
+}
+
+/**
+ * Erases while the pen is still scratching instead of waiting for pen-up: once the growing stroke
+ * is a scratch that covers something, those strokes go at once, and anything the zig-zag reaches
+ * afterwards goes too.
+ */
+export class LiveScratch {
+  erasing = false;
+  private last = -Infinity;
+
+  /** Indices (into `strokes`) to erase right now, or null when nothing changed. `now` is in ms. */
+  update(pts: number[], strokes: readonly number[][], now: number): number[] | null {
+    if (now - this.last < SCRATCH_LIVE_INTERVAL_MS || !strokes.length) return null;
+    this.last = now;
+    const { hit } = findScratchTargets(pts, strokes);
+    if (!hit) return null;
+    this.erasing = true;
+    return hit;
+  }
 }
 
 // ───────────────────────── QuickShape ─────────────────────────
@@ -327,6 +377,35 @@ function fitEllipse(P: Pt[]): Candidate | null {
   };
 }
 
+/** Interior angle at V[i] in degrees. */
+function cornerAngle(V: Pt[], i: number): number {
+  const a = V[(i + V.length - 1) % V.length]!;
+  const b = V[i]!;
+  const c = V[(i + 1) % V.length]!;
+  const v1 = { x: a.x - b.x, y: a.y - b.y };
+  const v2 = { x: c.x - b.x, y: c.y - b.y };
+  const cos = (v1.x * v2.x + v1.y * v2.y) / (Math.hypot(v1.x, v1.y) * Math.hypot(v2.x, v2.y) || 1);
+  return (Math.acos(Math.max(-1, Math.min(1, cos))) * 180) / Math.PI;
+}
+
+/** A rectangle's corners are all near 90°; a triangle with a phantom vertex mid-edge has one near 180°. */
+const RECT_ANGLE_RANGE: [number, number] = [55, 125];
+
+/** Opposite sides of a rectangle are parallel. Rounds off a triangle whose corner was split in two. */
+const RECT_PARALLEL_DEG = 30;
+
+function oppositeSidesParallel(V: Pt[]): boolean {
+  const dir = (a: Pt, b: Pt): number => Math.atan2(b.y - a.y, b.x - a.x);
+  const diff = (p: number, q: number): number => {
+    const d = Math.abs(((p - q) * 180) / Math.PI) % 180;
+    return Math.min(d, 180 - d);
+  };
+  return (
+    diff(dir(V[0]!, V[1]!), dir(V[3]!, V[2]!)) <= RECT_PARALLEL_DEG &&
+    diff(dir(V[1]!, V[2]!), dir(V[0]!, V[3]!)) <= RECT_PARALLEL_DEG
+  );
+}
+
 /** Best rectangle for a stroke whose corner detection found four vertices V. */
 function fitRect(P: Pt[], V: Pt[]): Pt[] {
   // Orientation: length-weighted circular mean of the edge directions folded into one quarter turn.
@@ -439,9 +518,13 @@ function fitCandidates(P: Pt[]): { candidates: Candidate[]; notes: string[] } {
       const V = cleanPolygon(rdp(closed, tol * diag).slice(0, -1), 0.08 * diag);
       counts.push(V.length);
       if (V.length === 4) {
+        const rectangular = oppositeSidesParallel(V) && V.every((_, i) => {
+          const angle = cornerAngle(V, i);
+          return angle >= RECT_ANGLE_RANGE[0] && angle <= RECT_ANGLE_RANGE[1];
+        });
         const rect = fitRect(P, V);
         const err = polygonError(P, rect);
-        if (!rectBest || err < rectBest.err) {
+        if (rectangular && (!rectBest || err < rectBest.err)) {
           rectBest = { err, shape: { kind: "rect", pts: flat([...rect, rect[0]!]), detail: `err=${err.toFixed(3)}` } };
         }
         const qErr = polygonError(P, V);

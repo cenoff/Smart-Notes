@@ -3,6 +3,7 @@ import { fmt, type Logger } from "../log";
 import {
   HoldDetector,
   STRIDE,
+  LiveScratch,
   findScratchTargets,
   analyzeShape,
   dumpStroke,
@@ -30,6 +31,7 @@ interface InkGesture {
   /** Fires QuickShape when the pen rests. */
   hold: HoldDetector;
   snapped: boolean;
+  scratch: LiveScratch;
 }
 
 interface TransformGesture {
@@ -225,6 +227,10 @@ export class InkBlock {
     this.gesture = null;
     g.hold.stop();
     if (!g.pts.length) return;
+    if (g.scratch.erasing) {
+      this.log.write(`SCRATCH done in block#${this.id} (${why})`);
+      return;
+    }
 
     if (!g.snapped) {
       const { metrics, hit } = findScratchTargets(g.pts, this.strokes);
@@ -247,7 +253,7 @@ export class InkBlock {
 
   /** Pen rested after drawing: replace the stroke with the shape it was aiming for. */
   private snapToShape(g: InkGesture): void {
-    if (this.gesture !== g || g.snapped) return;
+    if (this.gesture !== g || g.snapped || g.scratch.erasing) return;
     const { shape, report } = analyzeShape(g.pts);
     // Raw stroke for offline replay: paste it back and the recognizer can be tuned on real handwriting.
     this.log.write(`STROKE ${dumpStroke(g.pts)}`);
@@ -278,6 +284,7 @@ export class InkBlock {
       pts: [],
       hold: new HoldDetector(() => this.snapToShape(g)),
       snapped: false,
+      scratch: new LiveScratch(),
     };
     this.gesture = g;
     this.addPoint(g, e, this.canvas.getBoundingClientRect());
@@ -285,6 +292,17 @@ export class InkBlock {
 
   private addPoint(g: InkGesture, p: PointerEvent, rect: DOMRect): void {
     if (g.snapped) return;
+    if (g.scratch.erasing) {
+      // Already erasing: keep the pen's trail off the canvas, but let the zig-zag reach more strokes.
+      g.pts.push(p.clientX - rect.left, p.clientY - rect.top, 0.5, p.timeStamp - g.t0);
+      const hit = g.scratch.update(g.pts, this.strokes, p.timeStamp);
+      if (hit) {
+        for (const index of [...hit].sort((a, b) => b - a)) this.strokes.splice(index, 1);
+        this.redraw();
+        this.log.write(`SCRATCH erased ${hit.length} more stroke(s) in block#${this.id} (live)`);
+      }
+      return;
+    }
     g.hold.move(p.clientX, p.clientY);
     const x = p.clientX - rect.left;
     const y = p.clientY - rect.top;
@@ -292,6 +310,13 @@ export class InkBlock {
     const n = g.pts.length;
     if (n >= STRIDE) this.segment(g.pts[n - 4]!, g.pts[n - 3]!, x, y, pressure);
     g.pts.push(x, y, pressure, p.timeStamp - g.t0);
+
+    const hit = g.scratch.update(g.pts, this.strokes, p.timeStamp);
+    if (hit) {
+      for (const index of [...hit].sort((a, b) => b - a)) this.strokes.splice(index, 1);
+      this.redraw();
+      this.log.write(`SCRATCH erased ${hit.length} stroke(s) in block#${this.id} after ${fmt(p.timeStamp - g.t0, 0)}ms (live)`);
+    }
   }
 
   private segment(x0: number, y0: number, x1: number, y1: number, pressure: number): void {

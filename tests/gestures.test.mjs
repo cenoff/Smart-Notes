@@ -248,6 +248,41 @@ test("scratching over a word erases exactly that word's strokes", () => {
   assert.deepEqual(hit, [0, 1, 2]);
 });
 
+// One long cursive "word" drawn as a single stroke: a scratch over its middle covers well under half of it.
+const cursive = stroke([[100, 120], [140, 100], [180, 130], [220, 100], [260, 130], [300, 100], [340, 130], [380, 100], [420, 125]]);
+
+test("scratching across part of a long single-stroke word still erases it (crossings)", () => {
+  const scratch = zigzag(200, 290, 90, 140, 8);
+  const { hit } = g.findScratchTargets(scratch, [cursive, faraway]);
+  assert.deepEqual(hit, [0]);
+});
+
+test("LiveScratch erases while the pen is still down, long before pen-up", () => {
+  const full = zigzag(90, 175, 88, 116, 12);
+  const live = new g.LiveScratch();
+  let firstHit = -1;
+  const n = full.length / g.STRIDE;
+  for (let i = 8; i <= n; i += 2) {
+    const hit = live.update(full.slice(0, i * g.STRIDE), [...word, faraway], i * 20);
+    if (hit && firstHit < 0) {
+      firstHit = i;
+      assert.deepEqual(hit, [0, 1, 2]);
+    }
+  }
+  assert.ok(firstHit > 0, "never fired");
+  assert.ok(firstHit < n * 0.7, `fired too late: ${firstHit}/${n}`);
+  assert.equal(live.erasing, true);
+});
+
+test("LiveScratch stays quiet for ordinary strokes over existing ink", () => {
+  const live = new g.LiveScratch();
+  const wave = stroke([[90, 100], [130, 118], [170, 98], [210, 118]]);
+  for (let i = 4; i <= wave.length / g.STRIDE; i += 2) {
+    assert.equal(live.update(wave.slice(0, i * g.STRIDE), word, i * 20), null);
+  }
+  assert.equal(live.erasing, false);
+});
+
 test("a zig-zag on empty paper stays ink (e.g. a handwritten letter)", () => {
   const scratch = zigzag(600, 690, 600, 630, 8);
   const { metrics, hit } = g.findScratchTargets(scratch, [...word, faraway]);
