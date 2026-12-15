@@ -114,3 +114,35 @@
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+
+/* Recognition spike */
+.ink-recog-results {
+  max-height: 28vh;
+  overflow-y: auto;
+  padding: 4px 8px;
+}
+.ink-recog-previews {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 4px;
+}
+.ink-recog-preview {
+  height: 48px;
+  max-width: 100%;
+  border: 1px solid var(--background-modifier-border);
+  image-rendering: auto;
+  align-self: flex-start;
+}
+.ink-recog-model {
+  margin: 4px 0;
+}
+.ink-recog-name {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.ink-recog-text {
+  font-size: 16px;
+  user-select: text;
+  -webkit-user-select: text;
+}

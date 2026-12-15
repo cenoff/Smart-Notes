@@ -1,0 +1,176 @@
+/**
+ * Pure helpers for PP-OCR style line recognisers: dictionary parsing, input tensor layout and CTC
+ * decoding. No DOM, no onnxruntime, so it is unit-testable in node.
+ */
+
+/** Height every recogniser input is scaled to. */
+export const REC_HEIGHT = 48;
+/** The PaddleOCR reference pads lines to at least this width. */
+const REC_MIN_WIDTH = 640;
+/** The ONNX models are exported with dynamic widths up to this. */
+export const REC_MAX_WIDTH = 3200;
+
+/** One YAML scalar from `- value`: plain, 'single' (with '' escapes) or "double" (with \ escapes). */
+function yamlScalar(raw: string): string {
+  const v = raw.replace(/\s+$/, "");
+  if (v.length >= 2 && v.startsWith("'") && v.endsWith("'")) return v.slice(1, -1).replace(/''/g, "'");
+  if (v.length >= 2 && v.startsWith('"') && v.endsWith('"')) {
+    return v.slice(1, -1).replace(/\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2})|(.))/g, (_m, u4, u8, x2, c) => {
+      if (u4) return String.fromCodePoint(parseInt(u4, 16));
+      if (u8) return String.fromCodePoint(parseInt(u8, 16));
+      if (x2) return String.fromCodePoint(parseInt(x2, 16));
+      const map: Record<string, string> = { n: "\n", t: "\t", r: "\r", "0": "\0", " ": " ", '"': '"', "\\": "\\", "/": "/" };
+      return map[c as string] ?? (c as string);
+    });
+  }
+  return v;
+}
+
+/** The `character_dict` list from a PaddleOCR `inference.yml`. */
+export function parseCharacterDict(yml: string): string[] {
+  const lines = yml.split(/\r?\n/);
+  const start = lines.findIndex((l) => /^\s*character_dict:\s*$/.test(l));
+  if (start < 0) throw new Error("character_dict not found in inference.yml");
+  const out: string[] = [];
+  for (let i = start + 1; i < lines.length; i++) {
+    const m = /^\s*- (.*)$/.exec(lines[i]!);
+    if (!m) {
+      if (/^\s*-\s*$/.test(lines[i]!)) {
+        out.push(" ");
+        continue;
+      }
+      break;
+    }
+    out.push(yamlScalar(m[1]!));
+  }
+  return out;
+}
+
+export interface LineInput {
+  /** Planar BGR float32, 3 x REC_HEIGHT x width, normalised to [-1, 1]. */
+  data: Float32Array;
+  width: number;
+  /** Width of the actual image before right-padding. */
+  contentWidth: number;
+}
+
+/**
+ * Lay a grayscale line image (height REC_HEIGHT, values 0..1, 1 = white paper) out as the model
+ * input: three identical channels, normalised, right-padded with zeros like the PaddleOCR reference.
+ */
+export function toModelInput(gray: Float32Array, contentWidth: number): LineInput {
+  const width = Math.min(REC_MAX_WIDTH, Math.max(REC_MIN_WIDTH, Math.ceil(contentWidth * 1.5)));
+  const plane = REC_HEIGHT * width;
+  const data = new Float32Array(3 * plane);
+  for (let y = 0; y < REC_HEIGHT; y++) {
+    for (let x = 0; x < contentWidth && x < width; x++) {
+      const v = (gray[y * contentWidth + x]! - 0.5) / 0.5;
+      const o = y * width + x;
+      data[o] = v;
+      data[plane + o] = v;
+      data[2 * plane + o] = v;
+    }
+  }
+  return { data, width, contentWidth };
+}
+
+export interface Decoded {
+  text: string;
+  /** Mean best-class probability over the emitted characters (0..1). */
+  confidence: number;
+}
+
+/**
+ * Greedy CTC decode of a [T, C] score matrix. Class 0 is the blank, 1..dict.length map to the
+ * dictionary, and anything past it is the space PaddleOCR appends.
+ */
+export function decodeCtc(scores: ArrayLike<number>, steps: number, classes: number, dict: readonly string[]): Decoded {
+  let text = "";
+  let sum = 0;
+  let count = 0;
+  let prev = -1;
+  for (let t = 0; t < steps; t++) {
+    let best = 0;
+    let bestScore = -Infinity;
+    for (let c = 0; c < classes; c++) {
+      const s = scores[t * classes + c]!;
+      if (s > bestScore) {
+        bestScore = s;
+        best = c;
+      }
+    }
+    if (best !== prev && best !== 0) {
+      text += best - 1 < dict.length ? dict[best - 1]! : " ";
+      sum += bestScore;
+      count++;
+    }
+    prev = best;
+  }
+  return { text, confidence: count ? sum / count : 0 };
+}
+
+// ───────────────────────── stroke → line grouping ─────────────────────────
+
+const STRIDE = 4;
+
+interface StrokeBox {
+  index: number;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  cy: number;
+}
+
+export interface TextLine {
+  /** Indices into the input stroke list, left to right. */
+  strokes: number[];
+  minY: number;
+  maxY: number;
+}
+
+function boxOf(stroke: readonly number[], index: number): StrokeBox | null {
+  if (stroke.length < STRIDE) return null;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < stroke.length; i += STRIDE) {
+    minX = Math.min(minX, stroke[i]!);
+    maxX = Math.max(maxX, stroke[i]!);
+    minY = Math.min(minY, stroke[i + 1]!);
+    maxY = Math.max(maxY, stroke[i + 1]!);
+  }
+  return { index, minX, maxX, minY, maxY, cy: (minY + maxY) / 2 };
+}
+
+/**
+ * Split handwriting into lines: strokes whose vertical centre lies within about one typical stroke
+ * height of the line so far belong to it. Lines come out top to bottom, strokes left to right.
+ */
+export function groupLines(strokes: readonly (readonly number[])[]): TextLine[] {
+  const boxes = strokes.map((s, i) => boxOf(s, i)).filter((b): b is StrokeBox => b !== null);
+  if (!boxes.length) return [];
+  const heights = boxes.map((b) => b.maxY - b.minY).sort((a, b) => a - b);
+  const typical = Math.max(18, heights[Math.floor(heights.length / 2)]!);
+  const reach = typical * 0.9;
+
+  const sorted = [...boxes].sort((a, b) => a.cy - b.cy);
+  const groups: { boxes: StrokeBox[]; meanCy: number }[] = [];
+  for (const b of sorted) {
+    const g = groups[groups.length - 1];
+    if (g && Math.abs(b.cy - g.meanCy) <= reach) {
+      g.boxes.push(b);
+      g.meanCy = g.boxes.reduce((s, x) => s + x.cy, 0) / g.boxes.length;
+    } else {
+      groups.push({ boxes: [b], meanCy: b.cy });
+    }
+  }
+  return groups
+    .sort((a, b) => a.meanCy - b.meanCy)
+    .map((g) => ({
+      strokes: g.boxes.sort((a, b) => (a.minX + a.maxX) / 2 - (b.minX + b.maxX) / 2).map((b) => b.index),
+      minY: Math.min(...g.boxes.map((b) => b.minY)),
+      maxY: Math.max(...g.boxes.map((b) => b.maxY)),
+    }));
+}

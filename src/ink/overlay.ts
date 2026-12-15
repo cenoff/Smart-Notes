@@ -52,6 +52,11 @@ export class InkOverlay {
     this.el.addEventListener("pointercancel", (e) => this.onEnd(e));
   }
 
+  /** Committed strokes, for recognition. */
+  getStrokes(): readonly (readonly number[])[] {
+    return this.strokes.map((s) => s.pts);
+  }
+
   destroy(): void {
     this.live?.hold.stop();
     this.el.remove();

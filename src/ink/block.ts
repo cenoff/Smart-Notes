@@ -138,6 +138,11 @@ export class InkBlock {
     return Math.hypot(x - this.rect.x, y - this.rect.y);
   }
 
+  /** Committed strokes, for recognition. */
+  getStrokes(): readonly (readonly number[])[] {
+    return this.strokes;
+  }
+
   destroy(): void {
     if (this.gesture?.kind === "ink") this.gesture.hold.stop();
     this.offPenDown();

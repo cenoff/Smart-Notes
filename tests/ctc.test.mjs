@@ -1,0 +1,75 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { build } from "esbuild";
+
+const bundle = await build({ entryPoints: ["src/recog/ctc.ts"], bundle: true, format: "esm", platform: "node", write: false });
+const c = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString("base64")}`);
+
+const yml = `PostProcess:
+  name: CTCLabelDecode
+  character_dict:
+  - '!'
+  - '"'
+  - $
+  - ''''
+  - а
+  - "\\u00df"
+  - ' '
+`;
+
+test("parseCharacterDict handles plain, single- and double-quoted scalars", () => {
+  assert.deepEqual(c.parseCharacterDict(yml), ["!", '"', "$", "'", "а", "ß", " "]);
+});
+
+test("parseCharacterDict throws without a dictionary", () => {
+  assert.throws(() => c.parseCharacterDict("a: 1\n"));
+});
+
+test("decodeCtc collapses repeats, drops blanks and maps the trailing space class", () => {
+  const dict = ["a", "b"]; // classes: 0 blank, 1 a, 2 b, 3 space
+  const seq = [1, 1, 0, 1, 2, 2, 3, 0, 2];
+  const C = 4;
+  const scores = new Float32Array(seq.length * C);
+  seq.forEach((cls, t) => (scores[t * C + cls] = 0.9));
+  const r = c.decodeCtc(scores, seq.length, C, dict);
+  assert.equal(r.text, "aab b");
+  assert.ok(Math.abs(r.confidence - 0.9) < 1e-6);
+});
+
+test("toModelInput pads to at least 640, normalises and fills three equal channels", () => {
+  const w = 100;
+  const gray = new Float32Array(c.REC_HEIGHT * w).fill(1);
+  gray[0] = 0;
+  const r = c.toModelInput(gray, w);
+  assert.equal(r.width, 640);
+  const plane = c.REC_HEIGHT * r.width;
+  assert.equal(r.data[0], -1);
+  assert.equal(r.data[1], 1);
+  assert.equal(r.data[plane], -1);
+  assert.equal(r.data[2 * plane + 1], 1);
+  assert.equal(r.data[w], 0, "padding stays zero");
+});
+
+test("toModelInput widens long lines to 1.5x and caps at the model maximum", () => {
+  assert.equal(c.toModelInput(new Float32Array(c.REC_HEIGHT * 800), 800).width, 1200);
+  assert.equal(c.toModelInput(new Float32Array(c.REC_HEIGHT * 3000), 3000).width, c.REC_MAX_WIDTH);
+});
+
+const S = (x0, x1, y0, y1) => [x0, y0, 0.5, 0, x1, y1, 0.5, 10];
+
+test("groupLines splits two lines and orders strokes left to right", () => {
+  const strokes = [S(200, 240, 100, 130), S(50, 90, 104, 132), S(120, 160, 98, 128), S(60, 100, 220, 250), S(150, 190, 224, 252)];
+  const lines = c.groupLines(strokes);
+  assert.equal(lines.length, 2);
+  assert.deepEqual(lines[0].strokes, [1, 2, 0]);
+  assert.deepEqual(lines[1].strokes, [3, 4]);
+});
+
+test("groupLines keeps an i-dot and a descender with their line", () => {
+  const strokes = [S(50, 80, 100, 130), S(90, 120, 100, 150), S(130, 134, 88, 92), S(150, 180, 100, 130)];
+  assert.equal(c.groupLines(strokes).length, 1);
+});
+
+test("groupLines on nothing is empty", () => {
+  assert.deepEqual(c.groupLines([]), []);
+});

@@ -84,6 +84,14 @@ export class InkLayer {
     return true;
   }
 
+  /** What to recognise: the selected block, else the ink-mode overlay, else the only block. */
+  recognitionTarget(): { label: string; strokes: readonly (readonly number[])[] } | null {
+    if (this.selected) return { label: `block #${this.selected.id}`, strokes: this.selected.getStrokes() };
+    if (this.overlay) return { label: "ink mode overlay", strokes: this.overlay.getStrokes() };
+    if (this.blocks.length === 1) return { label: `block #${this.blocks[0]!.id}`, strokes: this.blocks[0]!.getStrokes() };
+    return null;
+  }
+
   deleteSelected(): void {
     const block = this.selected;
     if (!block) return;
