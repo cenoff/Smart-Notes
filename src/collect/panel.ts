@@ -44,9 +44,14 @@ export class CollectPanel {
   private origin = -1;
   private live: LivePath | null = null;
 
+  private penDowns = 0;
+  private cancels = 0;
+
   constructor(
     private readonly store: DatasetStore,
     private readonly log: Logger,
+    /** Freeze (true) or release (false) the note's editors: Scribble must not see them behind the pad. */
+    private readonly hold: (on: boolean) => void,
   ) {}
 
   async open(): Promise<void> {
@@ -56,14 +61,18 @@ export class CollectPanel {
       this.loaded = true;
       this.log.write(`COLLECT: ${this.store.count} sample(s) on disk, ${this.queue.length} items in the queue`);
     }
+    this.hold(true);
     this.build();
     this.showCurrent();
   }
 
   close(): void {
-    this.root?.remove();
+    if (!this.root) return;
+    this.root.remove();
     this.root = null;
     this.live = null;
+    this.hold(false);
+    this.log.write(`COLLECT closed: ${this.penDowns} pen-down(s), ${this.cancels} cancelled by the system`);
   }
 
   destroy(): void {
@@ -139,7 +148,15 @@ export class CollectPanel {
   private onDown(e: PointerEvent): void {
     if (e.pointerType !== "pen" || !this.current) return;
     e.preventDefault();
-    this.pad.setPointerCapture(e.pointerId);
+    this.penDowns++;
+    // A new stroke can start before the old one's pointerup arrived: keep what was drawn.
+    if (this.live) this.endStroke();
+    try {
+      this.pad.setPointerCapture(e.pointerId);
+    } catch (err) {
+      // Not fatal: the stroke is still drawn from this pad's own events.
+      this.log.write(`COLLECT setPointerCapture failed: ${String(err)}`);
+    }
     if (this.origin < 0) this.origin = e.timeStamp;
     const path = document.createElementNS(SVG_NS, "path");
     path.addClass("ink-collect-path");
@@ -150,7 +167,7 @@ export class CollectPanel {
 
   private onMove(e: PointerEvent): void {
     const s = this.live;
-    if (!s || e.pointerId !== s.id) return;
+    if (!s || e.pointerType !== "pen") return;
     const batch = e.getCoalescedEvents?.() ?? [];
     for (const p of batch.length ? batch : [e]) this.addPoint(s, p);
   }
@@ -161,9 +178,19 @@ export class CollectPanel {
     s.path.setAttribute("d", pathData(s.pts));
   }
 
+  /** There is one pen, so any pen up or cancel ends the stroke in progress, whatever its pointer id. */
   private onEnd(e: PointerEvent): void {
+    if (e.pointerType !== "pen") return;
+    if (e.type === "pointercancel") {
+      this.cancels++;
+      this.log.write(`COLLECT pen CANCEL (system took the stroke) after ${this.live?.pts.length ?? 0} value(s)`);
+    }
+    this.endStroke();
+  }
+
+  private endStroke(): void {
     const s = this.live;
-    if (!s || e.pointerId !== s.id) return;
+    if (!s) return;
     this.live = null;
     if (s.pts.length) this.strokes.push(s.pts);
     else s.path.remove();

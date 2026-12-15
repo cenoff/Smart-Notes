@@ -65,6 +65,10 @@ export class InkLayer {
     this.log.write(`block #${block.id} added in ${host.className.split(" ")[0]} (scrollTop=${fmt(host.scrollTop, 0)})`);
   }
 
+  get overlayOn(): boolean {
+    return this.overlay !== null;
+  }
+
   /** Toggle the whole-note pen surface. Returns whether it is now on. */
   toggleOverlay(): boolean {
     if (this.overlay) {

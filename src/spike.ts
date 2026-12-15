@@ -35,14 +35,22 @@ export class PenSpike {
     this.arbiter = new InputArbiter(this.logger, this.abort.signal);
     this.layer = new InkLayer(app, this.arbiter, this.logger, store);
     this.recognizer = new Recognizer((line) => this.logger.write(line));
-    this.collect = new CollectPanel(new DatasetStore(app.vault.adapter, `${dataDir}/words-dataset.jsonl`), this.logger);
+    this.collect = new CollectPanel(
+      new DatasetStore(app.vault.adapter, `${dataDir}/words-dataset.jsonl`),
+      this.logger,
+      // Ink mode keeps the editors frozen on its own: closing the pad must not thaw them under it.
+      (on) => {
+        if (on) this.arbiter.hold(true);
+        else if (!this.layer.overlayOn) this.arbiter.hold(false);
+      },
+    );
     this.panel = this.buildPanel(logEl);
     document.body.append(this.panel);
 
     this.logger.write(
       `ready. coalesced=${typeof PointerEvent.prototype.getCoalescedEvents === "function"} ` +
         `maxTouch=${navigator.maxTouchPoints} dpr=${window.devicePixelRatio} ` +
-        `palmRadius=${PALM_RADIUS_PX}px palmGrace=${PALM_GRACE_MS}ms build=0.0.17`,
+        `palmRadius=${PALM_RADIUS_PX}px palmGrace=${PALM_GRACE_MS}ms build=0.0.18`,
     );
   }
 

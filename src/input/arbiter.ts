@@ -74,7 +74,7 @@ const describe = (t: EventTarget | null): string => {
   const el = asElement(t);
   return el ? `${el.tagName}.${String(el.className).split(" ")[0] ?? ""}${inInk(el) ? "[ink]" : ""}` : "?";
 };
-export const inInk = (t: EventTarget | null): boolean => !!asElement(t)?.closest(".ink-block, .ink-overlay");
+export const inInk = (t: EventTarget | null): boolean => !!asElement(t)?.closest(".ink-block, .ink-overlay, .ink-collect-pad");
 
 /**
  * The single owner of "who is touching the screen and should it count":
