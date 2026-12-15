@@ -57,6 +57,11 @@ export class Recognizer {
     const ort = await import("onnxruntime-web/wasm");
     this.log(`ORT js loaded in ${Math.round(performance.now() - t0)} ms (v${ORT_VERSION})`);
     const wasm = await download(`ort-wasm-${ORT_VERSION}`, ORT_WASM_URL, this.log);
+    const g = globalThis as { SharedArrayBuffer?: unknown; __inkWasmMaxPages?: number };
+    this.log(
+      `wasm env: crossOriginIsolated=${String(globalThis.crossOriginIsolated)} ` +
+        `SharedArrayBuffer=${typeof g.SharedArrayBuffer} deviceMemory=${String((navigator as { deviceMemory?: number }).deviceMemory)}`,
+    );
     ort.env.logLevel = "error";
     ort.env.wasm.wasmBinary = new Uint8Array(wasm);
     ort.env.wasm.numThreads = 1;
@@ -79,6 +84,7 @@ export class Recognizer {
       graphOptimizationLevel: "all",
     });
     this.session = { id: spec.id, run, dict };
+    this.log(`wasm shared memory max=${String((globalThis as { __inkWasmMaxPages?: number }).__inkWasmMaxPages)} pages`);
     this.log(`session ${spec.id} ready in ${Math.round(performance.now() - t0)} ms (dict=${dict.length}, input=${run.inputNames[0]})`);
   }
 
@@ -92,6 +98,10 @@ export class Recognizer {
     const out = await s.run.run({ [s.run.inputNames[0]!]: tensor });
     const result = out[s.run.outputNames[0]!]!;
     const [, steps, classes] = result.dims as [number, number, number];
+    // Classes are blank + dictionary + (usually) a trailing space; anything else means a parse slip.
+    if (classes !== s.dict.length + 2 && classes !== s.dict.length + 1) {
+      this.log(`WARNING ${s.id}: model has ${classes} classes but dictionary has ${s.dict.length} entries`);
+    }
     const decoded = decodeCtc(result.data as Float32Array, steps, classes, s.dict);
     return { ...decoded, ms: performance.now() - t0 };
   }

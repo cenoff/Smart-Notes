@@ -124,7 +124,7 @@ export class PenSpike {
       } catch (err) {
         this.logger.write(`RECOG ${spec.id} FAILED: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
         new Notice(`Распознавание (${spec.label}) не удалось, подробности в логе`);
-        return;
+        await this.recognizer.release();
       }
     }
   }

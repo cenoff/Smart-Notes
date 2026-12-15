@@ -1,7 +1,8 @@
 import esbuild from "esbuild";
 import builtins from "builtin-modules";
-import { copyFileSync, mkdirSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { patchOrt } from "./scripts/patch-ort.mjs";
 
 const watch = process.argv[2] === "watch";
 
@@ -17,6 +18,16 @@ const copyAssets = {
   },
 };
 
+const patchOnnxRuntime = {
+  name: "patch-onnxruntime-web",
+  setup(build) {
+    build.onLoad({ filter: /ort\.wasm\.bundle\.min\.mjs$/ }, (args) => ({
+      contents: patchOrt(readFileSync(args.path, "utf8")),
+      loader: "js",
+    }));
+  },
+};
+
 const ctx = await esbuild.context({
   entryPoints: ["src/main.ts"],
   bundle: true,
@@ -28,7 +39,7 @@ const ctx = await esbuild.context({
   sourcemap: watch ? "inline" : false,
   minify: !watch,
   logLevel: "info",
-  plugins: [copyAssets],
+  plugins: [patchOnnxRuntime, copyAssets],
 });
 
 if (watch) await ctx.watch();

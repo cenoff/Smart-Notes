@@ -74,7 +74,11 @@ export async function download(key: string, url: string, log: Write): Promise<Ar
     log(`  fetch failed (${String(err)}), trying requestUrl`);
     buf = (await requestUrl({ url })).arrayBuffer;
   }
-  await putCached(key, buf);
+  try {
+    await putCached(key, buf);
+  } catch (err) {
+    log(`  cache write failed for ${key} (${String(err)}); using the download this once`);
+  }
   log(`downloaded ${key}: ${(buf.byteLength / 1048576).toFixed(1)} MB in ${Math.round(performance.now() - t0)} ms`);
   return buf;
 }
