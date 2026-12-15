@@ -5,7 +5,7 @@ import {
   HOLD_MS,
   STRIDE,
   findScratchTargets,
-  recognizeShape,
+  analyzeShape,
   shapeToStroke,
 } from "./gestures";
 
@@ -249,15 +249,15 @@ export class InkBlock {
   /** Pen rested after drawing: replace the stroke with the shape it was aiming for. */
   private snapToShape(g: InkGesture): void {
     if (this.gesture !== g || g.snapped) return;
-    const shape = recognizeShape(g.pts);
+    const { shape, report } = analyzeShape(g.pts);
     if (!shape) {
-      this.log.write(`HOLD: no shape recognised (${g.pts.length / STRIDE} points)`);
+      this.log.write(`HOLD: no shape (${g.pts.length / STRIDE} pts) ${report}`);
       return;
     }
     g.pts = shapeToStroke(shape, g.pts);
     g.snapped = true;
     this.redraw(g.pts);
-    this.log.write(`QUICKSHAPE ${shape.kind} (${shape.detail})`);
+    this.log.write(`QUICKSHAPE ${shape.kind} (${shape.detail}) ${report}`);
   }
 
   private beginInk(e: PointerEvent): void {

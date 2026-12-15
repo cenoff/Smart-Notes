@@ -75,6 +75,40 @@ test("slightly wobbly horizontal stroke snaps to an exact horizontal line", () =
   assert.equal(shape.pts[1], shape.pts[3]); // same y: snapped to 0 degrees
 });
 
+test("a square left slightly open and with overshoot still snaps to a square", () => {
+  const s = stroke([[100, 100], [300, 98], [304, 302], [98, 300], [101, 140]], { jitter: 2.5 });
+  const shape = g.recognizeShape(s);
+  assert.equal(shape?.kind, "rect", g.analyzeShape(s).report);
+  const xs = shape.pts.filter((_, i) => i % 2 === 0);
+  const ys = shape.pts.filter((_, i) => i % 2 === 1);
+  assert.ok(Math.abs(Math.max(...xs) - Math.min(...xs) - (Math.max(...ys) - Math.min(...ys))) < 1, "perfect square");
+});
+
+test("a sloppy rectangle with rounded corners snaps to a rect", () => {
+  const rounded = [[110, 100], [290, 100], [300, 110], [300, 190], [290, 200], [110, 200], [100, 190], [100, 110], [110, 100]];
+  const s = stroke(rounded, { jitter: 3 });
+  assert.equal(g.recognizeShape(s)?.kind, "rect", g.analyzeShape(s).report);
+});
+
+test("a circle drawn with a visible gap still snaps to a circle", () => {
+  const s = stroke(arc(200, 200, 80, 80, 0, 0.3, Math.PI * 2 - 0.5), { jitter: 2.5 });
+  assert.equal(g.recognizeShape(s)?.kind, "circle", g.analyzeShape(s).report);
+});
+
+test("a wobbly triangle with overshoot snaps to a triangle", () => {
+  const s = stroke([[200, 100], [330, 290], [70, 280], [196, 96], [210, 118]], { jitter: 2.5 });
+  assert.equal(g.recognizeShape(s)?.kind, "triangle", g.analyzeShape(s).report);
+});
+
+test("a circle is never mistaken for a rectangle and a square never for an ellipse", () => {
+  for (let i = 0; i < 20; i++) {
+    const c = g.recognizeShape(stroke(arc(300, 300, 70 + i, 70 + i, 0, 0, Math.PI * 2.08), { jitter: 2.5 }));
+    assert.ok(c && (c.kind === "circle" || c.kind === "ellipse"), `circle ${i} -> ${c?.kind}`);
+    const q = g.recognizeShape(stroke([[100, 100], [220 + i, 98], [222 + i, 220 + i], [98, 222 + i], [101, 99]], { jitter: 2.5 }));
+    assert.equal(q?.kind, "rect", `square ${i} -> ${q?.kind}`);
+  }
+});
+
 test("an open arc stays as drawn", () => {
   const s = stroke(arc(200, 200, 80, 80, 0, 0.4, Math.PI * 1.5));
   assert.equal(g.recognizeShape(s), null);

@@ -206,7 +206,8 @@ export class InputArbiter {
       this.lastPenEvent = now;
       this.latestForce = NaN;
       window.clearTimeout(this.thawTimer);
-      if (this.guard === "freeze" || this.held) this.freeze();
+      // Pen on an ink surface always freezes the editors: Scribble must never get a target there.
+      if (this.guard === "freeze" || this.held || inInk(e.target)) this.freeze();
       this.stroke = {
         t0: now,
         moves: 0,
@@ -345,7 +346,7 @@ export class InputArbiter {
     const sinceKey = now - this.lastKeydown;
     // Aggressive on purpose: keyboard heuristics proved unreliable (Scribble emits odd keydowns),
     // and nobody types on the iPad's own keyboard seconds after a Pencil stroke in this spike.
-    const filtering = this.guard === "cancel-input" || this.guard === "freeze" || this.held;
+    const filtering = this.guard === "cancel-input" || this.guard === "freeze" || this.held || this.frozen.size > 0;
     const cancel = filtering && sincePen < SCRIBBLE_WINDOW_MS && e.cancelable;
     if (cancel) e.preventDefault();
     this.log.write(

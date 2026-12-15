@@ -16,13 +16,22 @@ const SCRATCH_PAD_PX = 8;
 
 /** QuickShape: pen held still this long after drawing snaps the stroke to a shape. */
 export const HOLD_MS = 500;
-export const HOLD_JITTER_PX = 3;
+export const HOLD_JITTER_PX = 6;
 
 const LINE_SNAP_DEG = 4;
-const RECT_SNAP_DEG = 8;
-const ELLIPSE_MAX_ERR = 0.12;
-const CIRCLE_MAX_ASPECT = 0.12;
-const CLOSED_MAX_GAP = 0.3;
+const RECT_SNAP_DEG = 10;
+const RECT_ANGLE_TOLERANCE_DEG = 25;
+const SQUARE_ASPECT = 0.12;
+const CIRCLE_ASPECT = 0.12;
+/** Errors are RMS distance from the stroke to the fitted shape, divided by shape size (perimeter / 2π). */
+const ELLIPSE_MAX_ERR = 0.15;
+const POLYGON_MAX_ERR = 0.08;
+const QUAD_MAX_ERR = 0.06;
+/** Start-to-end gap as a share of stroke length: how open a shape may be and still count as closed. */
+const ELLIPSE_MAX_GAP = 0.3;
+const POLYGON_MAX_GAP = 0.35;
+/** Ramer–Douglas–Peucker tolerances to try (share of bounding-box diagonal), strictest first. */
+const RDP_TOLERANCES = [0.04, 0.06, 0.09, 0.13];
 
 interface Pt {
   x: number;
@@ -159,6 +168,15 @@ function perpDistance(p: Pt, a: Pt, b: Pt): number {
   return Math.abs((b.x - a.x) * (a.y - p.y) - (a.x - p.x) * (b.y - a.y)) / len;
 }
 
+function segmentDistance(p: Pt, a: Pt, b: Pt): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const l2 = dx * dx + dy * dy;
+  if (l2 < 1e-9) return dist(p, a);
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2));
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
 function rdp(P: Pt[], eps: number): Pt[] {
   if (P.length < 3) return P.slice();
   const a = P[0]!;
@@ -178,7 +196,7 @@ function rdp(P: Pt[], eps: number): Pt[] {
 
 /** Drop vertices that are (nearly) in line with their neighbours or too close to them. */
 function cleanPolygon(V: Pt[], minEdge: number): Pt[] {
-  let poly = V.slice();
+  const poly = V.slice();
   let changed = true;
   while (changed && poly.length > 3) {
     changed = false;
@@ -210,7 +228,25 @@ function interiorAngleDeg(prev: Pt, cur: Pt, next: Pt): number {
 
 const flat = (P: Pt[]): number[] => P.flatMap((p) => [p.x, p.y]);
 
-function fitEllipse(P: Pt[]): Shape | null {
+/** RMS distance from the stroke to a closed polygon, relative to the polygon's size. */
+function polygonError(P: Pt[], poly: Pt[]): number {
+  let perimeter = 0;
+  for (let i = 0; i < poly.length; i++) perimeter += dist(poly[i]!, poly[(i + 1) % poly.length]!);
+  let sum = 0;
+  for (const p of P) {
+    let d = Infinity;
+    for (let i = 0; i < poly.length; i++) d = Math.min(d, segmentDistance(p, poly[i]!, poly[(i + 1) % poly.length]!));
+    sum += d * d;
+  }
+  return Math.sqrt(sum / P.length) / (perimeter / (2 * Math.PI));
+}
+
+interface Candidate {
+  shape: Shape;
+  err: number;
+}
+
+function fitEllipse(P: Pt[]): Candidate | null {
   const n = P.length;
   const cx = P.reduce((s, p) => s + p.x, 0) / n;
   const cy = P.reduce((s, p) => s + p.y, 0) / n;
@@ -248,11 +284,10 @@ function fitEllipse(P: Pt[]): Shape | null {
   let err = 0;
   for (const { u, v } of uv) err += (Math.hypot((u - uc) / a, (v - vc) / b) - 1) ** 2;
   const rms = Math.sqrt(err / n);
-  if (rms > ELLIPSE_MAX_ERR) return null;
 
   const ox = cx + uc * c - vc * s;
   const oy = cy + uc * s + vc * c;
-  const circle = Math.abs(a - b) / Math.max(a, b) < CIRCLE_MAX_ASPECT;
+  const circle = Math.abs(a - b) / Math.max(a, b) < CIRCLE_ASPECT;
   const ra = circle ? (a + b) / 2 : a;
   const rb = circle ? (a + b) / 2 : b;
   const out: Pt[] = [];
@@ -264,16 +299,19 @@ function fitEllipse(P: Pt[]): Shape | null {
     out.push({ x: ox + u * c - v * s, y: oy + u * s + v * c });
   }
   return {
-    kind: circle ? "circle" : "ellipse",
-    pts: flat(out),
-    detail: `rms=${rms.toFixed(3)} a=${ra.toFixed(0)} b=${rb.toFixed(0)}`,
+    err: rms,
+    shape: {
+      kind: circle ? "circle" : "ellipse",
+      pts: flat(out),
+      detail: `rms=${rms.toFixed(3)} a=${ra.toFixed(0)} b=${rb.toFixed(0)}`,
+    },
   };
 }
 
-function fitRect(V: Pt[]): Shape | null {
+function fitRect(V: Pt[]): Pt[] | null {
   for (let i = 0; i < 4; i++) {
     const angle = interiorAngleDeg(V[(i + 3) % 4]!, V[i]!, V[(i + 1) % 4]!);
-    if (Math.abs(angle - 90) > 20) return null;
+    if (Math.abs(angle - 90) > RECT_ANGLE_TOLERANCE_DEG) return null;
   }
   let longest = 0;
   let alpha = 0;
@@ -286,7 +324,7 @@ function fitRect(V: Pt[]): Shape | null {
       alpha = Math.atan2(b.y - a.y, b.x - a.x);
     }
   }
-  const deg = ((alpha * 180) / Math.PI + 360) % 90;
+  const deg = (((alpha * 180) / Math.PI) % 90 + 90) % 90;
   if (Math.min(deg, 90 - deg) < RECT_SNAP_DEG) alpha = 0;
 
   const e1 = { x: Math.cos(alpha), y: Math.sin(alpha) };
@@ -303,23 +341,29 @@ function fitRect(V: Pt[]): Shape | null {
     v0 = Math.min(v0, v);
     v1 = Math.max(v1, v);
   }
+  const w = u1 - u0;
+  const h = v1 - v0;
+  if (Math.abs(w - h) / Math.max(w, h) < SQUARE_ASPECT) {
+    const side = (w + h) / 2;
+    const um = (u0 + u1) / 2;
+    const vm = (v0 + v1) / 2;
+    u0 = um - side / 2;
+    u1 = um + side / 2;
+    v0 = vm - side / 2;
+    v1 = vm + side / 2;
+  }
   const at = (u: number, v: number): Pt => ({ x: u * e1.x + v * e2.x, y: u * e1.y + v * e2.y });
-  const corners = [at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)];
-  return {
-    kind: "rect",
-    pts: flat([...corners, corners[0]!]),
-    detail: `${(u1 - u0).toFixed(0)}x${(v1 - v0).toFixed(0)} rot=${((alpha * 180) / Math.PI).toFixed(1)}`,
-  };
+  return [at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)];
 }
 
 function fitLine(P: Pt[], len: number, diag: number): Shape | null {
   const a = P[0]!;
   const b = P[P.length - 1]!;
   const chord = dist(a, b);
-  if (chord < 20 || len / chord > 1.1) return null;
+  if (chord < 20 || len / chord > 1.12) return null;
   let maxDev = 0;
   for (const p of P) maxDev = Math.max(maxDev, perpDistance(p, a, b));
-  if (maxDev > Math.max(5, 0.05 * diag)) return null;
+  if (maxDev > Math.max(6, 0.07 * diag)) return null;
 
   let angle = Math.atan2(b.y - a.y, b.x - a.x);
   const step = Math.PI / 4;
@@ -329,32 +373,85 @@ function fitLine(P: Pt[], len: number, diag: number): Shape | null {
   return { kind: "line", pts: flat([a, end]), detail: `len=${chord.toFixed(0)} dev=${maxDev.toFixed(1)}` };
 }
 
-/** Recognise a held stroke as a line, circle/ellipse, rectangle, triangle or quadrilateral. */
-export function recognizeShape(pts: number[]): Shape | null {
+export interface ShapeAnalysis {
+  shape: Shape | null;
+  /** Why it did or didn't snap; goes to the on-screen log for tuning. */
+  report: string;
+}
+
+/** Recognise a held stroke as a line, circle/ellipse, rectangle/square, triangle or quadrilateral. */
+export function analyzeShape(pts: number[]): ShapeAnalysis {
   const P = resample(toPoints(pts), 3);
-  if (P.length < 8) return null;
+  if (P.length < 8) return { shape: null, report: "too short" };
   const b = bounds(P);
   const diag = Math.hypot(b.maxX - b.minX, b.maxY - b.minY);
-  if (diag < 24) return null;
+  if (diag < 24) return { shape: null, report: `too small diag=${diag.toFixed(0)}` };
   const len = pathLength(P);
 
   const line = fitLine(P, len, diag);
-  if (line) return line;
+  if (line) return { shape: line, report: "line" };
 
-  if (dist(P[0]!, P[P.length - 1]!) > CLOSED_MAX_GAP * len) return null;
+  const gap = dist(P[0]!, P[P.length - 1]!) / len;
+  const notes: string[] = [`gap=${gap.toFixed(2)}`];
+  const candidates: Candidate[] = [];
 
-  const ellipse = fitEllipse(P);
-  if (ellipse) return ellipse;
-
-  const closed = [...P, P[0]!];
-  let V = rdp(closed, 0.04 * diag);
-  V = cleanPolygon(V.slice(0, -1), 0.08 * diag);
-  if (V.length === 3) return { kind: "triangle", pts: flat([...V, V[0]!]), detail: "3 corners" };
-  if (V.length === 4) {
-    return fitRect(V) ?? { kind: "quad", pts: flat([...V, V[0]!]), detail: "4 corners" };
+  if (gap <= ELLIPSE_MAX_GAP) {
+    const e = fitEllipse(P);
+    if (e) {
+      notes.push(`ellipseErr=${e.err.toFixed(3)}`);
+      if (e.err <= ELLIPSE_MAX_ERR) candidates.push(e);
+    }
   }
-  return null;
+
+  if (gap <= POLYGON_MAX_GAP) {
+    const closed = [...P, P[0]!];
+    let rectBest: Candidate | null = null;
+    let triBest: Candidate | null = null;
+    let quadBest: Candidate | null = null;
+    const counts: number[] = [];
+    for (const tol of RDP_TOLERANCES) {
+      const V = cleanPolygon(rdp(closed, tol * diag).slice(0, -1), 0.08 * diag);
+      counts.push(V.length);
+      if (V.length === 4) {
+        const rect = fitRect(V);
+        if (rect) {
+          const err = polygonError(P, rect);
+          if (!rectBest || err < rectBest.err) {
+            rectBest = {
+              err,
+              shape: { kind: "rect", pts: flat([...rect, rect[0]!]), detail: `err=${err.toFixed(3)}` },
+            };
+          }
+        } else {
+          const err = polygonError(P, V);
+          if (!quadBest || err < quadBest.err) {
+            quadBest = { err, shape: { kind: "quad", pts: flat([...V, V[0]!]), detail: `err=${err.toFixed(3)}` } };
+          }
+        }
+      } else if (V.length === 3) {
+        const err = polygonError(P, V);
+        if (!triBest || err < triBest.err) {
+          triBest = { err, shape: { kind: "triangle", pts: flat([...V, V[0]!]), detail: `err=${err.toFixed(3)}` } };
+        }
+      }
+    }
+    notes.push(
+      `corners@tol=[${counts.join(",")}]`,
+      `rectErr=${rectBest ? rectBest.err.toFixed(3) : "-"}`,
+      `triErr=${triBest ? triBest.err.toFixed(3) : "-"}`,
+      `quadErr=${quadBest ? quadBest.err.toFixed(3) : "-"}`,
+    );
+    if (rectBest && rectBest.err <= POLYGON_MAX_ERR) candidates.push(rectBest);
+    if (triBest && triBest.err <= POLYGON_MAX_ERR) candidates.push(triBest);
+    if (quadBest && quadBest.err <= QUAD_MAX_ERR) candidates.push(quadBest);
+  }
+
+  if (!candidates.length) return { shape: null, report: notes.join(" ") };
+  const best = candidates.reduce((x, y) => (y.err < x.err ? y : x));
+  return { shape: best.shape, report: notes.join(" ") };
 }
+
+export const recognizeShape = (pts: number[]): Shape | null => analyzeShape(pts).shape;
 
 /** Turn a recognised shape back into a stroke, keeping the original pressure and timing. */
 export function shapeToStroke(shape: Shape, original: number[]): number[] {
