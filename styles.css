@@ -1,12 +1,4 @@
-.ink-spike-canvas {
-  position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100vh;
-  z-index: 9998;
-  background: transparent;
-}
-
+/* ── Diagnostics panel ───────────────────────── */
 .ink-spike-panel {
   position: fixed;
   left: 0;
@@ -27,10 +19,67 @@
 
 .ink-spike-log {
   margin: 0;
-  max-height: 32vh;
+  max-height: 30vh;
   overflow: auto;
-  font-size: 11px;
-  line-height: 1.35;
+  font-size: 10px;
+  line-height: 1.3;
   white-space: pre-wrap;
   user-select: text;
 }
+
+/* ── Ink block ───────────────────────────────── */
+.ink-block {
+  position: absolute;
+  box-sizing: border-box;
+  z-index: 5;
+  border: 1px dashed var(--background-modifier-border-hover);
+  background: rgba(255, 220, 90, 0.1);
+  /* The pen is cancelled in JS; a finger scrolls natively until the block is selected. */
+  touch-action: pan-y pinch-zoom;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.ink-block.is-selected {
+  border: 2px solid var(--interactive-accent);
+  touch-action: none;
+}
+
+.ink-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.ink-handle {
+  display: none;
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  touch-action: none;
+}
+
+.ink-block.is-selected .ink-handle {
+  display: block;
+}
+
+.ink-handle::after {
+  content: "";
+  position: absolute;
+  left: 15px;
+  top: 15px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--interactive-accent);
+  border: 2px solid var(--background-primary);
+}
+
+.ink-handle-nw { left: -22px; top: -22px; }
+.ink-handle-ne { right: -22px; top: -22px; }
+.ink-handle-sw { left: -22px; bottom: -22px; }
+.ink-handle-se { right: -22px; bottom: -22px; }

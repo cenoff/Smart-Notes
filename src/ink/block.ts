@@ -1,0 +1,334 @@
+import type { InputArbiter } from "../input/arbiter";
+import { fmt, type Logger } from "../log";
+
+const MIN_W = 96;
+const MIN_H = 64;
+const STRIDE = 4; // x, y, pressure, t
+
+type Corner = "nw" | "ne" | "sw" | "se";
+const CORNERS: readonly Corner[] = ["nw", "ne", "sw", "se"];
+
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+interface InkGesture {
+  kind: "ink";
+  id: number;
+  t0: number;
+  pts: number[];
+}
+
+interface TransformGesture {
+  kind: "move" | "resize";
+  id: number;
+  corner: Corner | null;
+  x0: number;
+  y0: number;
+  scrollLeft0: number;
+  scrollTop0: number;
+  start: Rect;
+  cur: Rect;
+  latest: { x: number; y: number };
+  applied: { dx: number; dy: number };
+  t0: number;
+  moves: number;
+  coalesced: number;
+  lastMove: number;
+  maxGap: number;
+  frames: number;
+  frameMs: number;
+  frameMax: number;
+  raf: number;
+}
+
+type Gesture = InkGesture | TransformGesture;
+
+const cornerOf = (t: EventTarget | null): Corner | null => {
+  const c = t instanceof Element ? t.closest<HTMLElement>(".ink-handle")?.dataset.corner : undefined;
+  return (c as Corner | undefined) ?? null;
+};
+
+function resized(start: Rect, corner: Corner, dx: number, dy: number): Rect {
+  let { x, y } = start;
+  let w: number;
+  let h: number;
+  if (corner.endsWith("e")) {
+    w = Math.max(MIN_W, start.w + dx);
+  } else {
+    w = Math.max(MIN_W, start.w - dx);
+    x = start.x + start.w - w;
+  }
+  if (corner.startsWith("s")) {
+    h = Math.max(MIN_H, start.h + dy);
+  } else {
+    h = Math.max(MIN_H, start.h - dy);
+    y = start.y + start.h - h;
+  }
+  return { x, y, w, h };
+}
+
+/**
+ * A handwriting surface living inside the note's scroller, so it scrolls with
+ * the text natively. Pen draws; a finger moves/resizes it once it is selected.
+ */
+export class InkBlock {
+  readonly el: HTMLElement;
+  selected = false;
+
+  private readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly strokes: number[][] = [];
+  private readonly dpr = window.devicePixelRatio || 1;
+  private readonly offPenDown: () => void;
+  private rect: Rect;
+  private gesture: Gesture | null = null;
+
+  constructor(
+    private readonly host: HTMLElement,
+    rect: Rect,
+    private readonly arbiter: InputArbiter,
+    private readonly log: Logger,
+    readonly id: number,
+  ) {
+    this.rect = rect;
+    this.el = host.createDiv({ cls: "ink-block" });
+    this.canvas = this.el.createEl("canvas", { cls: "ink-canvas" });
+    this.ctx = this.canvas.getContext("2d")!;
+    for (const c of CORNERS) this.el.createDiv({ cls: `ink-handle ink-handle-${c}`, attr: { "data-corner": c } });
+    this.layout(rect);
+
+    this.el.addEventListener("pointerdown", (e) => this.onDown(e));
+    this.el.addEventListener("pointermove", (e) => this.onMove(e));
+    this.el.addEventListener("pointerup", (e) => this.onEnd(e, false));
+    this.el.addEventListener("pointercancel", (e) => this.onEnd(e, true));
+    this.offPenDown = arbiter.onPenDown(() => this.abortFinger("pen down"));
+  }
+
+  setSelected(on: boolean): void {
+    this.selected = on;
+    this.el.toggleClass("is-selected", on);
+  }
+
+  /** Distance between where the block is on screen and where it should be (scroll sanity check). */
+  drift(): number {
+    if (this.gesture?.kind === "move" || this.gesture?.kind === "resize") return 0;
+    const hr = this.host.getBoundingClientRect();
+    const r = this.el.getBoundingClientRect();
+    const x = r.left - hr.left - this.host.clientLeft + this.host.scrollLeft;
+    const y = r.top - hr.top - this.host.clientTop + this.host.scrollTop;
+    return Math.hypot(x - this.rect.x, y - this.rect.y);
+  }
+
+  destroy(): void {
+    this.offPenDown();
+    this.el.remove();
+  }
+
+  // ---------- layout ----------
+
+  private layout(r: Rect): void {
+    const s = this.el.style;
+    s.left = `${r.x}px`;
+    s.top = `${r.y}px`;
+    s.width = `${r.w}px`;
+    s.height = `${r.h}px`;
+    this.resizeCanvas(r);
+  }
+
+  private resizeCanvas(r: Rect): void {
+    const w = Math.round(r.w * this.dpr);
+    const h = Math.round(r.h * this.dpr);
+    if (this.canvas.width !== w || this.canvas.height !== h) {
+      this.canvas.width = w;
+      this.canvas.height = h;
+      this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      this.ctx.lineCap = "round";
+      this.ctx.lineJoin = "round";
+      this.ctx.strokeStyle = "#e0245e";
+      this.redraw();
+    }
+  }
+
+  private snap(v: number): number {
+    return Math.round(v * this.dpr) / this.dpr;
+  }
+
+  // ---------- pointer routing ----------
+
+  private onDown(e: PointerEvent): void {
+    if (e.pointerType === "pen") {
+      const corner = cornerOf(e.target);
+      if (corner && this.selected) this.beginTransform(e, "resize", corner);
+      else this.beginInk(e);
+      return;
+    }
+    if (this.arbiter.isPalmPointer(e.pointerId) || this.gesture || !this.selected) return;
+    const corner = cornerOf(e.target);
+    this.beginTransform(e, corner ? "resize" : "move", corner);
+  }
+
+  private onMove(e: PointerEvent): void {
+    const g = this.gesture;
+    if (!g || e.pointerId !== g.id) return;
+    const batch = e.getCoalescedEvents?.() ?? [];
+    const events = batch.length ? batch : [e];
+
+    if (g.kind === "ink") {
+      const rect = this.canvas.getBoundingClientRect();
+      for (const p of events) this.addPoint(g, p, rect);
+      return;
+    }
+    g.moves++;
+    g.coalesced += events.length;
+    g.maxGap = Math.max(g.maxGap, e.timeStamp - g.lastMove);
+    g.lastMove = e.timeStamp;
+    g.latest = { x: e.clientX, y: e.clientY };
+    if (!g.raf) g.raf = requestAnimationFrame(() => this.frame(g));
+  }
+
+  private onEnd(e: PointerEvent, cancelled: boolean): void {
+    const g = this.gesture;
+    if (!g || e.pointerId !== g.id) return;
+    this.gesture = null;
+    if (g.kind === "ink") {
+      if (g.pts.length) this.strokes.push(g.pts);
+      return;
+    }
+    this.finishTransform(g, cancelled ? "pointercancel" : null);
+  }
+
+  // ---------- ink ----------
+
+  private beginInk(e: PointerEvent): void {
+    if (this.gesture) return;
+    this.el.setPointerCapture(e.pointerId);
+    const g: InkGesture = { kind: "ink", id: e.pointerId, t0: e.timeStamp, pts: [] };
+    this.gesture = g;
+    this.addPoint(g, e, this.canvas.getBoundingClientRect());
+  }
+
+  private addPoint(g: InkGesture, p: PointerEvent, rect: DOMRect): void {
+    const x = p.clientX - rect.left;
+    const y = p.clientY - rect.top;
+    const pressure = this.arbiter.pressure();
+    const n = g.pts.length;
+    if (n >= STRIDE) this.segment(g.pts[n - 4]!, g.pts[n - 3]!, x, y, pressure);
+    g.pts.push(x, y, pressure, p.timeStamp - g.t0);
+  }
+
+  private segment(x0: number, y0: number, x1: number, y1: number, pressure: number): void {
+    this.ctx.lineWidth = 1 + pressure * 3.5;
+    this.ctx.beginPath();
+    this.ctx.moveTo(x0, y0);
+    this.ctx.lineTo(x1, y1);
+    this.ctx.stroke();
+  }
+
+  private redraw(): void {
+    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    for (const pts of this.strokes) {
+      for (let i = STRIDE; i < pts.length; i += STRIDE) {
+        this.segment(pts[i - 4]!, pts[i - 3]!, pts[i]!, pts[i + 1]!, pts[i + 2]!);
+      }
+    }
+  }
+
+  // ---------- move / resize ----------
+
+  private beginTransform(e: PointerEvent, kind: "move" | "resize", corner: Corner | null): void {
+    if (this.gesture) return;
+    this.el.setPointerCapture(e.pointerId);
+    const now = performance.now();
+    this.gesture = {
+      kind,
+      id: e.pointerId,
+      corner,
+      x0: e.clientX,
+      y0: e.clientY,
+      scrollLeft0: this.host.scrollLeft,
+      scrollTop0: this.host.scrollTop,
+      start: { ...this.rect },
+      cur: { ...this.rect },
+      latest: { x: e.clientX, y: e.clientY },
+      applied: { dx: 0, dy: 0 },
+      t0: now,
+      moves: 0,
+      coalesced: 0,
+      lastMove: e.timeStamp,
+      maxGap: 0,
+      frames: 0,
+      frameMs: 0,
+      frameMax: 0,
+      raf: 0,
+    };
+  }
+
+  private frame(g: TransformGesture): void {
+    g.raf = 0;
+    const t = performance.now();
+    // Pointer coordinates are viewport-based; add how far the scroller moved since the gesture began.
+    const dx = g.latest.x - g.x0 + (this.host.scrollLeft - g.scrollLeft0);
+    const dy = g.latest.y - g.y0 + (this.host.scrollTop - g.scrollTop0);
+    g.applied = { dx, dy };
+
+    if (g.kind === "move") {
+      const x = Math.max(0, g.start.x + dx);
+      const y = Math.max(0, g.start.y + dy);
+      g.cur = { ...g.start, x, y };
+      this.el.style.transform = `translate3d(${x - g.start.x}px,${y - g.start.y}px,0)`;
+    } else {
+      g.cur = resized(g.start, g.corner!, dx, dy);
+      this.layout(g.cur);
+    }
+    const ms = performance.now() - t;
+    g.frames++;
+    g.frameMs += ms;
+    g.frameMax = Math.max(g.frameMax, ms);
+  }
+
+  private abortFinger(reason: string): void {
+    const g = this.gesture;
+    if (!g || g.kind === "ink") return;
+    this.gesture = null;
+    this.finishTransform(g, reason);
+  }
+
+  /** `abortReason` null = commit; otherwise revert to where the block started. */
+  private finishTransform(g: TransformGesture, abortReason: string | null): void {
+    if (g.raf) cancelAnimationFrame(g.raf);
+    const dur = performance.now() - g.t0;
+
+    if (abortReason) {
+      this.el.style.transform = "";
+      this.layout(this.rect);
+      this.log.write(`${g.kind.toUpperCase()} aborted (${abortReason}) after ${fmt(dur, 0)}ms, reverted`);
+      return;
+    }
+
+    this.frame(g);
+    const final: Rect = {
+      x: this.snap(g.cur.x),
+      y: this.snap(g.cur.y),
+      w: this.snap(g.cur.w),
+      h: this.snap(g.cur.h),
+    };
+    this.rect = final;
+    this.el.style.transform = "";
+    this.layout(final);
+
+    const pointerDx = g.latest.x - g.x0;
+    const pointerDy = g.latest.y - g.y0;
+    this.log.write(
+      `${g.kind.toUpperCase()}${g.corner ? `:${g.corner}` : ""} done ${fmt(dur, 0)}ms moves=${g.moves} ` +
+        `coalesced=${g.coalesced} pointer=(${fmt(pointerDx)},${fmt(pointerDy)}) ` +
+        `scrollComp=(${fmt(g.applied.dx - pointerDx)},${fmt(g.applied.dy - pointerDy)}) ` +
+        `final=${fmt(final.x, 2)},${fmt(final.y, 2)} ${fmt(final.w, 2)}x${fmt(final.h, 2)} ` +
+        `snapErr=${fmt(Math.hypot(final.x - g.cur.x, final.y - g.cur.y), 3)} ` +
+        `frame=${fmt(g.frames ? g.frameMs / g.frames : 0, 2)}ms/max ${fmt(g.frameMax, 2)}ms maxGap=${fmt(g.maxGap, 0)}ms`,
+    );
+  }
+}

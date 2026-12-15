@@ -28,7 +28,7 @@ export default class SmartInkPlugin extends Plugin {
       this.spike.destroy();
       this.spike = null;
     } else {
-      this.spike = new PenSpike();
+      this.spike = new PenSpike(this.app);
     }
   }
 }
