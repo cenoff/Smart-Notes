@@ -6,7 +6,7 @@
  * Everything lands in the on-screen log; "Copy log" exports the whole thing.
  */
 import { Notice, type App } from "obsidian";
-import { GUARD_MODES, InputArbiter, BIG_TOUCH_RADIUS_PX, PALM_GRACE_MS } from "./input/arbiter";
+import { GUARD_MODES, InputArbiter, PALM_GRACE_MS, PALM_RADIUS_PX } from "./input/arbiter";
 import { InkLayer } from "./ink/layer";
 import { Logger } from "./log";
 
@@ -28,7 +28,7 @@ export class PenSpike {
     this.logger.write(
       `ready. coalesced=${typeof PointerEvent.prototype.getCoalescedEvents === "function"} ` +
         `maxTouch=${navigator.maxTouchPoints} dpr=${window.devicePixelRatio} ` +
-        `bigTouchRadius=${BIG_TOUCH_RADIUS_PX}px(log only) palmGrace=${PALM_GRACE_MS}ms build=0.0.4`,
+        `palmRadius=${PALM_RADIUS_PX}px palmGrace=${PALM_GRACE_MS}ms build=0.0.5`,
     );
   }
 
@@ -46,6 +46,9 @@ export class PenSpike {
 
     bar.createEl("button", { text: "+ Ink block" }).onclick = () => this.layer.add();
     bar.createEl("button", { text: "Delete block" }).onclick = () => this.layer.deleteSelected();
+
+    const inkBtn = bar.createEl("button", { text: "Ink mode: off" });
+    inkBtn.onclick = () => inkBtn.setText(`Ink mode: ${this.layer.toggleOverlay() ? "ON" : "off"}`);
 
     const guardBtn = bar.createEl("button", { text: "Scribble guard: off" });
     guardBtn.onclick = () => {

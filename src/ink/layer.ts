@@ -2,6 +2,7 @@ import { MarkdownView, Notice, type App } from "obsidian";
 import type { InputArbiter } from "../input/arbiter";
 import { fmt, type Logger } from "../log";
 import { InkBlock } from "./block";
+import { InkOverlay } from "./overlay";
 
 const SCROLL_IDLE_MS = 160;
 
@@ -26,6 +27,7 @@ export class InkLayer {
   private blocks: InkBlock[] = [];
   private host: HTMLElement | null = null;
   private selected: InkBlock | null = null;
+  private overlay: InkOverlay | null = null;
   private nextId = 1;
   private burst: ScrollBurst | null = null;
   private burstTimer = 0;
@@ -61,6 +63,25 @@ export class InkLayer {
     this.log.write(`block #${block.id} added in ${host.className.split(" ")[0]} (scrollTop=${fmt(host.scrollTop, 0)})`);
   }
 
+  /** Toggle the whole-note pen surface. Returns whether it is now on. */
+  toggleOverlay(): boolean {
+    if (this.overlay) {
+      this.overlay.destroy();
+      this.overlay = null;
+      this.log.write("ink mode OFF");
+      return false;
+    }
+    const host = findScroller(this.app);
+    if (!host) {
+      new Notice("Open a note in edit or reading view first.");
+      return false;
+    }
+    if (host !== this.host) this.rebind(host);
+    this.overlay = new InkOverlay(host, this.log);
+    this.log.write("ink mode ON (pen writes on a non-editable overlay; finger scrolls)");
+    return true;
+  }
+
   deleteSelected(): void {
     const block = this.selected;
     if (!block) return;
@@ -77,6 +98,8 @@ export class InkLayer {
 
   private rebind(host: HTMLElement | null): void {
     this.host?.removeEventListener("scroll", this.onScroll);
+    this.overlay?.destroy();
+    this.overlay = null;
     for (const b of this.blocks) b.destroy();
     this.blocks = [];
     this.selected = null;

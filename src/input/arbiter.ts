@@ -1,21 +1,22 @@
 import { fmt, type Logger } from "../log";
 
 /**
- * Contact radius (CSS px) above which a direct touch is *reported* as big in the log.
- * It never blocks: a finger on iPad can already read ~20-30, so this needs real data first.
+ * Contact radius (CSS px) above which a direct touch is a palm. Measured on the iPad Pro:
+ * fingers read 21..31, palms 62..83 (and iPadOS cancels those touches itself).
  */
-export const BIG_TOUCH_RADIUS_PX = 24;
+export const PALM_RADIUS_PX = 48;
 /** Direct touches this soon after the pen lifts are the resting hand, not a finger. */
 export const PALM_GRACE_MS = 400;
 /** A pen that has been silent this long while "down" lost its pointerup; reset it. */
 const PEN_STALE_MS = 1200;
 /** How long the editor stays locked after the pen lifts in "lock-edit" mode. */
-const UNLOCK_DELAY_MS = 1500;
+const UNLOCK_DELAY_MS = 5000;
 
 const TAP_MAX_TRAVEL_PX = 10;
 const TAP_MAX_MS = 350;
 const KEYBOARD_WINDOW_MS = 250;
-const SCRIBBLE_WINDOW_MS = 2000;
+/** Scribble converts ink to text 1-4.5 s after the pen lifts (measured). */
+const SCRIBBLE_WINDOW_MS = 7000;
 
 export type GuardMode = "off" | "touch" | "touch+input" | "lock-edit";
 export const GUARD_MODES: readonly GuardMode[] = ["off", "touch", "touch+input", "lock-edit"];
@@ -43,6 +44,7 @@ interface PenStroke {
   coalesced: number;
   touchMoves: number;
   touchstartCancelled: boolean;
+  target: string;
   pressure: Range;
   force: Range;
   altitude: Range;
@@ -61,7 +63,11 @@ interface Finger {
 }
 
 const asElement = (t: EventTarget | null): Element | null => (t instanceof Element ? t : null);
-export const inInk = (t: EventTarget | null): boolean => !!asElement(t)?.closest(".ink-block");
+const describe = (t: EventTarget | null): string => {
+  const el = asElement(t);
+  return el ? `${el.tagName}.${String(el.className).split(" ")[0] ?? ""}${inInk(el) ? "[ink]" : ""}` : "?";
+};
+export const inInk = (t: EventTarget | null): boolean => !!asElement(t)?.closest(".ink-block, .ink-overlay");
 
 /**
  * The single owner of "who is touching the screen and should it count":
@@ -80,6 +86,7 @@ export class InputArbiter {
   private lockedValue: string | null = null;
   private unlockTimer = 0;
   private lastKeydown = -Infinity;
+  private lastKeyHadCode = false;
   private latestForce = NaN;
   private forceScale = 1;
 
@@ -106,7 +113,7 @@ export class InputArbiter {
     listen("touchmove", (e) => this.onTouchMove(e));
     listen("touchcancel", (e) => this.onTouchCancel(e));
     listen("beforeinput", (e) => this.onBeforeInput(e), false);
-    listen("keydown", () => (this.lastKeydown = performance.now()));
+    listen("keydown", (e) => this.onKeydown(e));
     listen("selectstart", (e) => this.suppressInInk(e, "selectstart"), false);
     listen("contextmenu", (e) => this.suppressInInk(e, "contextmenu"), false);
   }
@@ -139,7 +146,7 @@ export class InputArbiter {
   // ---------- pointer events ----------
 
   /** Why a finger-type touch counts as the resting hand right now, or null if it is a real finger. */
-  private palmReason(now: number): string | null {
+  private palmReason(now: number, radius: number): string | null {
     if (this.penDown && now - this.lastPenEvent > PEN_STALE_MS) {
       this.log.write(`pen state stale (${fmt(now - this.lastPenEvent, 0)}ms silent), reset`);
       this.penDown = false;
@@ -148,6 +155,7 @@ export class InputArbiter {
     }
     if (this.penDown) return "pen-down";
     if (now - this.lastPenUp < PALM_GRACE_MS) return "after-pen";
+    if (radius > PALM_RADIUS_PX) return `radius>${PALM_RADIUS_PX}`;
     return null;
   }
 
@@ -187,6 +195,7 @@ export class InputArbiter {
         coalesced: 0,
         touchMoves: 0,
         touchstartCancelled: false,
+        target: describe(e.target),
         pressure: newRange(),
         force: newRange(),
         altitude: newRange(),
@@ -198,7 +207,7 @@ export class InputArbiter {
     }
 
     const radius = Math.max(e.width, e.height) / 2;
-    const palm = this.palmReason(now);
+    const palm = this.palmReason(now, radius);
     if (palm) this.palmPointers.add(e.pointerId);
     this.fingers.set(e.pointerId, {
       t0: now,
@@ -239,7 +248,7 @@ export class InputArbiter {
       this.log.write(
         `PEN ${kind} ${fmt(now - s.t0, 0)}ms moves=${s.moves} coalesced=${s.coalesced} ` +
           `ptrPressure=${show(s.pressure)} force=${show(s.force)} alt=${show(s.altitude)} ` +
-          `az=${show(s.azimuth)} touchMoves=${s.touchMoves} cancelledTouchstart=${s.touchstartCancelled}`,
+          `az=${show(s.azimuth)} touchMoves=${s.touchMoves} cancelledTouchstart=${s.touchstartCancelled} on=${s.target}`,
       );
       this.penDown = false;
       this.penId = null;
@@ -274,12 +283,12 @@ export class InputArbiter {
         continue;
       }
       const radius = Math.max(t.radiusX, t.radiusY);
-      const palm = this.palmReason(now);
+      const palm = this.palmReason(now, radius);
       const onPanel = !!asElement(t.target)?.closest(".ink-spike-panel");
       // Calibration data: every finger touch, with what it would have been judged.
       this.log.write(
         `finger touchstart r=${fmt(radius)}(${t.radiusX.toFixed(0)}x${t.radiusY.toFixed(0)}) ` +
-          `force=${fmt(t.force, 2)} big=${radius > BIG_TOUCH_RADIUS_PX} ` +
+          `force=${fmt(t.force, 2)} ` +
           `${palm ? (onPanel ? `palm(${palm}) but on panel, allowed` : `BLOCKED(${palm})`) : "ok"}`,
       );
       if (!palm || onPanel) continue;
@@ -312,13 +321,28 @@ export class InputArbiter {
     const now = performance.now();
     const sincePen = this.penDown ? 0 : now - this.lastPenUp;
     const sinceKey = now - this.lastKeydown;
-    const scribbleLike = sincePen < SCRIBBLE_WINDOW_MS && sinceKey > KEYBOARD_WINDOW_MS;
-    const cancel = this.guard === "touch+input" && scribbleLike && e.cancelable;
+    // Scribble fires its own synthetic keydown just before beforeinput, so recency alone
+    // can't tell it from a keyboard. A real key has a non-empty `code`; Scribble's (to be confirmed) doesn't.
+    const fromKeyboard = sinceKey < KEYBOARD_WINDOW_MS && this.lastKeyHadCode;
+    const scribbleLike = sincePen < SCRIBBLE_WINDOW_MS && !fromKeyboard;
+    const filtering = this.guard === "touch+input" || this.guard === "lock-edit";
+    const cancel = filtering && scribbleLike && e.cancelable;
     if (cancel) e.preventDefault();
     this.log.write(
       `beforeinput ${e.inputType || '""'} data=${JSON.stringify(e.data)} cancelable=${e.cancelable} ` +
         `sincePenUp=${fmt(sincePen, 0)}ms sinceKey=${fmt(sinceKey, 0)}ms${cancel ? " -> CANCELLED" : ""}`,
     );
+  }
+
+  private onKeydown(e: KeyboardEvent): void {
+    const now = performance.now();
+    this.lastKeydown = now;
+    this.lastKeyHadCode = e.code !== "";
+    const sincePen = this.penDown ? 0 : now - this.lastPenUp;
+    // Only noteworthy near the pen: shows what Scribble's synthetic keys look like.
+    if (sincePen < SCRIBBLE_WINDOW_MS) {
+      this.log.write(`keydown code=${e.code || '""'} keyLen=${e.key.length} trusted=${e.isTrusted} sincePenUp=${fmt(sincePen, 0)}ms`);
+    }
   }
 
   private suppressInInk(e: Event, name: string): void {
