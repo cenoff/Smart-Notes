@@ -15,7 +15,7 @@ import type { InkStore } from "./ink/persist";
 import { fmt, Logger } from "./log";
 import { BENCHMARK_LINES } from "./recog/benchmark";
 import { bestPrefix, cer, groupLines } from "./recog/ctc";
-import { MODELS, Recognizer, describeError } from "./recog/engine";
+import { MODELS, Recognizer, USER_MODEL_PATH, describeError } from "./recog/engine";
 import { PEN_VARIANTS, renderLine } from "./recog/render";
 
 export class PenSpike {
@@ -26,6 +26,7 @@ export class PenSpike {
   private readonly layer: InkLayer;
   private readonly recognizer: Recognizer;
   private readonly collect: CollectPanel;
+  private readonly app: App;
   private recognizing = false;
 
   constructor(app: App, store: InkStore, dataDir: string) {
@@ -34,7 +35,11 @@ export class PenSpike {
     this.logger.setVisible(false);
     this.arbiter = new InputArbiter(this.logger, this.abort.signal);
     this.layer = new InkLayer(app, this.arbiter, this.logger, store);
-    this.recognizer = new Recognizer((line) => this.logger.write(line));
+    this.app = app;
+    this.recognizer = new Recognizer(
+      (line) => this.logger.write(line),
+      async (path) => ((await app.vault.adapter.exists(path)) ? app.vault.adapter.readBinary(path) : null),
+    );
     this.collect = new CollectPanel(
       new DatasetStore(app.vault.adapter, `${dataDir}/words-dataset.jsonl`),
       this.logger,
@@ -50,7 +55,7 @@ export class PenSpike {
     this.logger.write(
       `ready. coalesced=${typeof PointerEvent.prototype.getCoalescedEvents === "function"} ` +
         `maxTouch=${navigator.maxTouchPoints} dpr=${window.devicePixelRatio} ` +
-        `palmRadius=${PALM_RADIUS_PX}px palmGrace=${PALM_GRACE_MS}ms build=0.0.19`,
+        `palmRadius=${PALM_RADIUS_PX}px palmGrace=${PALM_GRACE_MS}ms build=0.0.20`,
     );
   }
 
@@ -112,6 +117,10 @@ export class PenSpike {
     const select = recogBar.createEl("select");
     for (const m of MODELS) select.createEl("option", { text: `${m.label} (${m.mb} MB)`, value: m.id });
     select.createEl("option", { text: "Все модели подряд", value: "all" });
+    // When the tuned model is in the vault it is the one to use by default.
+    void this.app.vault.adapter.exists(USER_MODEL_PATH).then((ok) => {
+      if (ok) select.value = "cyr-medium-user";
+    });
     const expected = recogBar.createEl("input", { type: "text", placeholder: "эталон: что написано (строки через /)" });
     expected.addClass("ink-recog-expected");
     const copyBtn = recogBar.createEl("button", { text: "Списывание" });
@@ -197,7 +206,7 @@ export class PenSpike {
       c.addClass("ink-recog-preview");
     }
 
-    const specs = which === "all" ? MODELS : MODELS.filter((m) => m.id === which);
+    const specs = which === "all" ? MODELS.filter((m) => !m.vaultPath) : MODELS.filter((m) => m.id === which);
     for (const spec of specs) {
       try {
         await this.recognizer.use(spec);

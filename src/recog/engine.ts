@@ -11,7 +11,11 @@ export interface ModelSpec {
   repo: string;
   mb: number;
   note: string;
+  /** A model file kept in the vault (fine-tuned on the user's handwriting); `repo` then only supplies the dictionary. */
+  vaultPath?: string;
 }
+
+export const USER_MODEL_PATH = "Smart Ink/cyr-medium-user.onnx";
 
 export const MODELS: readonly ModelSpec[] = [
   {
@@ -34,6 +38,14 @@ export const MODELS: readonly ModelSpec[] = [
     repo: "PaddlePaddle/PP-OCRv6_medium_rec_onnx",
     mb: 77,
     note: "50 языков, немецкий с ß, без кириллицы",
+  },
+  {
+    id: "cyr-medium-user",
+    label: "Cyrillic medium: мой почерк",
+    repo: "metrika-labs/PP-OCRv6_medium_rec_cyrillic_onnx",
+    mb: 63,
+    note: `дообучена на твоём почерке; файл ${USER_MODEL_PATH} в хранилище`,
+    vaultPath: USER_MODEL_PATH,
   },
 ];
 
@@ -62,7 +74,11 @@ export class Recognizer {
   private ort: Ort | null = null;
   private session: { id: string; run: Awaited<ReturnType<Ort["InferenceSession"]["create"]>>; dict: string[] } | null = null;
 
-  constructor(private readonly log: Write) {}
+  constructor(
+    private readonly log: Write,
+    /** Reads a file from the vault (for models that are not downloaded). */
+    private readonly readVault: (path: string) => Promise<ArrayBuffer | null> = async () => null,
+  ) {}
 
   private async loadOrt(): Promise<Ort> {
     if (this.ort) return this.ort;
@@ -95,8 +111,17 @@ export class Recognizer {
     await this.release();
     const ort = await this.loadOrt();
     const base = `https://huggingface.co/${spec.repo}/resolve/main`;
-    const onnx = await download(`${spec.id}.onnx`, `${base}/inference.onnx`, this.log);
-    const yml = await download(`${spec.id}.yml`, `${base}/inference.yml`, this.log);
+    let onnx: ArrayBuffer;
+    if (spec.vaultPath) {
+      const local = await this.readVault(spec.vaultPath);
+      if (!local) throw new Error(`нет файла ${spec.vaultPath} в хранилище: положи туда дообученную модель`);
+      this.log(`model from the vault: ${spec.vaultPath} (${(local.byteLength / 1e6).toFixed(1)} MB)`);
+      onnx = local;
+    } else {
+      onnx = await download(`${spec.id}.onnx`, `${base}/inference.onnx`, this.log);
+    }
+    // The tuned model keeps the base model's dictionary, so it shares its cached copy.
+    const yml = await download(`${spec.vaultPath ? "cyr-medium" : spec.id}.yml`, `${base}/inference.yml`, this.log);
     const dict = parseCharacterDict(new TextDecoder().decode(yml));
     const t0 = performance.now();
     const run = await ort.InferenceSession.create(new Uint8Array(onnx), {
