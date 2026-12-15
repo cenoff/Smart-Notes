@@ -232,7 +232,12 @@ export function groupLines(strokes: readonly (readonly number[])[]): TextLine[] 
   // Straighten the centres: a line that drifts down to the right is one line, not several.
   const slope = baselineSlope(strokes);
   for (const b of boxes) b.cy -= slope * ((b.minX + b.maxX) / 2);
-  const sorted = [...boxes].sort((a, b) => a.cy - b.cy);
+  // Full stops, commas and dots sit at the foot of a line, well below the centre of its letters, so they
+  // are not clustered by height: they join the nearest line afterwards.
+  const small = (b: StrokeBox): boolean => b.maxY - b.minY < typical * 0.4 && b.maxX - b.minX < typical * 0.8;
+  const letters = boxes.filter((b) => !small(b));
+  const marks = letters.length ? boxes.filter(small) : [];
+  const sorted = (letters.length ? letters : boxes).sort((a, b) => a.cy - b.cy);
   const groups: { boxes: StrokeBox[]; meanCy: number }[] = [];
   for (const b of sorted) {
     const g = groups[groups.length - 1];
@@ -242,6 +247,12 @@ export function groupLines(strokes: readonly (readonly number[])[]): TextLine[] 
     } else {
       groups.push({ boxes: [b], meanCy: b.cy });
     }
+  }
+  for (const m of marks) {
+    let nearest = groups[0]!;
+    for (const g of groups) if (Math.abs(g.meanCy - m.cy) < Math.abs(nearest.meanCy - m.cy)) nearest = g;
+    if (Math.abs(nearest.meanCy - m.cy) <= typical * 3) nearest.boxes.push(m);
+    else groups.push({ boxes: [m], meanCy: m.cy });
   }
   return groups
     .sort((a, b) => a.meanCy - b.meanCy)

@@ -103,6 +103,24 @@ test("groupLines reports the page tilt and attaches a late full stop to its own 
   assert.equal(lines[0].strokes.length, 9);
 });
 
+test("groupLines joins a full stop that sits far below the letters to its line", () => {
+  // Letters 20 px tall; the full stop 22 px under the line's centre, well outside the clustering reach.
+  const letter = (x, y) => S(x, x + 14, y, y + 20);
+  const strokes = [];
+  for (let i = 0; i < 8; i++) strokes.push(letter(50 + i * 30, 100), letter(50 + i * 30, 200));
+  strokes.push(S(300, 304, 124, 128)); // full stop low on line 1 (letters centre at y=110, dot at 126)
+  strokes.push(S(300, 304, 224, 228));
+  strokes.push(S(520, 524, 133, 137)); // stray low dot, 25 px under the centre
+  const lines = c.groupLines(strokes);
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0].strokes.length, 8 + 2);
+  assert.equal(lines[1].strokes.length, 8 + 1);
+});
+
+test("a page of nothing but dots still groups", () => {
+  assert.equal(c.groupLines([S(10, 14, 10, 14), S(60, 64, 10, 14)]).length, 1);
+});
+
 test("bestPrefix finds how many leading expected lines were written", () => {
   const exp = ["Привет мир", "Завтра в десять", "Борис и Вера", "Шесть щенков"];
   const r = c.bestPrefix(exp, "Привет мир Завтра в десять Борис и вера");
